@@ -42,7 +42,8 @@ int sam_cap_mapq(bam1_t *b, const char *ref, hts_pos_t ref_len, int thres)
     uint8_t *seq = bam_get_seq(b), *qual = bam_get_qual(b);
     uint32_t *cigar = bam_get_cigar(b);
     bam1_core_t *c = &b->core;
-    int i, y, mm, q, len, clip_l, clip_q;
+    int i, mm, q, len, clip_l, clip_q;
+    int64_t y;
     hts_pos_t x;
     double t;
     int32_t seq_len = b->core.l_qseq; // unknown why this is signed, but see sam.h
@@ -52,7 +53,8 @@ int sam_cap_mapq(bam1_t *b, const char *ref, hts_pos_t ref_len, int thres)
         int j, l = cigar[i]>>4, op = cigar[i]&0xf;
         if (op == BAM_CMATCH || op == BAM_CEQUAL || op == BAM_CDIFF) {
             for (j = 0; j < l; ++j) {
-                int c1, c2, z = y + j;
+                int c1, c2;
+                int64_t z = y + j;
                 if (x+j >= ref_len || ref[x+j] == '\0') break; // out of bounds
                 if (z >= seq_len) break;
                 c1 = bam_seqi(seq, z), c2 = seq_nt16_table[(unsigned char)ref[x+j]];
@@ -72,7 +74,10 @@ int sam_cap_mapq(bam1_t *b, const char *ref, hts_pos_t ref_len, int thres)
             if (j < l) break;
             x += l;
         } else if (op == BAM_CSOFT_CLIP) {
-            for (j = 0; j < l; ++j) clip_q += qual[y+j];
+            if (y+l <= seq_len)
+                for (j = 0; j < l; ++j) clip_q += qual[y+j];
+            else
+                clip_q += 13 * l; // treat as hard clip
             clip_l += l;
             y += l;
         } else if (op == BAM_CHARD_CLIP) {
