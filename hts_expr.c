@@ -695,71 +695,53 @@ static int cmp_expr(hts_filter_t *filt, void *data, hts_expr_sym_func *fn,
                     char *str, char **end, hts_expr_val_t *res) {
     if (bitor_expr(filt, data, fn, str, end, res)) return -1;
 
-    int err = 0;
     for (;;) {
         str = ws(*end);
-        hts_expr_val_t val = HTS_EXPR_VAL_INIT;
-        int cmp_done = 0;
+        int op, len;
+        // Half-open syntax: [a,b) is >= a and < b.
+        if      (str[0] == '>' && str[1] == '=') op = '[', len = 2;
+        else if (str[0] == '>')                  op = '(', len = 1;
+        else if (str[0] == '<' && str[1] == '=') op = ']', len = 2;
+        else if (str[0] == '<')                  op = ')', len = 1;
+        else break;
 
-        if (*str == '>' && str[1] == '=') {
-            cmp_done = 1;
-            err = bitor_expr(filt, data, fn, str+2, end, &val);
-            if (!hts_expr_val_exists(res) || !hts_expr_val_exists(&val)) {
-                hts_expr_val_undef(res);
-            } else {
-                res->is_true=res->d
-                    = res->is_str && res->s.s && val.is_str && val.s.s
-                    ? strcmp(res->s.s, val.s.s) >= 0
-                    : !res->is_str && !val.is_str && res->d >= val.d;
-                res->is_str = 0;
-            }
-        } else if (*str == '>') {
-            cmp_done = 1;
-            err = bitor_expr(filt, data, fn, str+1, end, &val);
-            if (!hts_expr_val_exists(res) || !hts_expr_val_exists(&val)) {
-                hts_expr_val_undef(res);
-            } else {
-                res->is_true=res->d
-                    = res->is_str && res->s.s && val.is_str && val.s.s
-                    ? strcmp(res->s.s, val.s.s) > 0
-                    : !res->is_str && !val.is_str && res->d > val.d;
-                res->is_str = 0;
-            }
-        } else if (*str == '<' && str[1] == '=') {
-            cmp_done = 1;
-            err = bitor_expr(filt, data, fn, str+2, end, &val);
-            if (!hts_expr_val_exists(res) || !hts_expr_val_exists(&val)) {
-                hts_expr_val_undef(res);
-            } else {
-                res->is_true=res->d
-                    = res->is_str && res->s.s && val.is_str && val.s.s
-                    ? strcmp(res->s.s, val.s.s) <= 0
-                    : !res->is_str && !val.is_str && res->d <= val.d;
-                res->is_str = 0;
-            }
-        } else if (*str == '<') {
-            cmp_done = 1;
-            err = bitor_expr(filt, data, fn, str+1, end, &val);
-            if (!hts_expr_val_exists(res) || !hts_expr_val_exists(&val)) {
-                hts_expr_val_undef(res);
-            } else {
-                res->is_true=res->d
-                    = res->is_str && res->s.s && val.is_str && val.s.s
-                    ? strcmp(res->s.s, val.s.s) < 0
-                    : !res->is_str && !val.is_str && res->d < val.d;
-                res->is_str = 0;
-            }
+        hts_expr_val_t val = HTS_EXPR_VAL_INIT;
+        if (bitor_expr(filt, data, fn, str+len, end, &val)) {
+            hts_expr_val_free(&val);
+            return -1;
         }
 
-        if (cmp_done && (!hts_expr_val_exists(&val) || !hts_expr_val_exists(res)))
+        if (!hts_expr_val_exists(res) || !hts_expr_val_exists(&val)) {
             hts_expr_val_undef(res);
+        } else {
+            int r;
+            if (res->is_str && res->s.s && val.is_str && val.s.s) {
+                int c = strcmp(res->s.s, val.s.s);
+                switch (op) {
+                case '[': r = c >= 0; break;
+                case '(': r = c >  0; break;
+                case ']': r = c <= 0; break;
+                default:
+                case ')': r = c <  0; break;
+                }
+            } else if (!res->is_str && !val.is_str) {
+                switch (op) {
+                case '[': r = res->d >= val.d; break;
+                case '(': r = res->d >  val.d; break;
+                case ']': r = res->d <= val.d; break;
+                default:
+                case ')': r = res->d <  val.d; break;
+                }
+            } else {
+                r = 0; // string vs number
+            }
+            res->is_true = res->d = r;
+            res->is_str = 0;
+        }
         hts_expr_val_free(&val);
-
-        if (!cmp_done || err)
-            break;
     }
 
-    return err ? -1 : 0;
+    return 0;
 }
 
 /*
@@ -774,51 +756,34 @@ static int eq_expr(hts_filter_t *filt, void *data, hts_expr_sym_func *fn,
                    char *str, char **end, hts_expr_val_t *res) {
     if (cmp_expr(filt, data, fn, str, end, res)) return -1;
 
-    int err = 0;
     for (;;) {
         str = ws(*end);
+        if (!((str[0] == '=' || str[0] == '!') &&
+              (str[1] == '=' || str[1] == '~')))
+            break;
+
         hts_expr_val_t val = HTS_EXPR_VAL_INIT;
-        int eq_done = 0;
+        if (cmp_expr(filt, data, fn, str+2, end, &val)) {
+            hts_expr_val_free(&val);
+            return -1;
+        }
 
-        // numeric vs numeric comparison is as expected
-        // string vs string comparison is as expected
-        // numeric vs string is false
-        if (str[0] == '=' && str[1] == '=') {
-            eq_done = 1;
-            err = cmp_expr(filt, data, fn, str+2, end, &val);
-            if (err) {
-                res->is_true = res->d = 0;
+        if (str[1] == '=') {
+            // ==, !=
+            // numeric vs numeric comparison is as expected
+            // string vs string comparison is as expected
+            // numeric vs string is false (==) / true (!=)
+            if (!hts_expr_val_exists(res) || !hts_expr_val_exists(&val)) {
+                hts_expr_val_undef(res);
             } else {
-                if (!hts_expr_val_exists(res) || !hts_expr_val_exists(&val)) {
-                    hts_expr_val_undef(res);
-                } else {
-                    res->is_true = res->d = res->is_str
-                        ? (res->s.s && val.s.s ?strcmp(res->s.s, val.s.s)==0 :0)
-                        : !res->is_str && !val.is_str && res->d == val.d;
-                }
+                int eq = res->is_str
+                    ? (res->s.s && val.s.s ? strcmp(res->s.s, val.s.s) == 0 : 0)
+                    : !val.is_str && res->d == val.d;
+                res->is_true = res->d = (str[0] == '=') ? eq : !eq;
             }
             res->is_str = 0;
-
-        } else if (str[0] == '!' && str[1] == '=') {
-            eq_done = 1;
-            err = cmp_expr(filt, data, fn, str+2, end, &val);
-            if (err) {
-                res->is_true = res->d = 0;
-            } else {
-                if (!hts_expr_val_exists(res) || !hts_expr_val_exists(&val)) {
-                    hts_expr_val_undef(res);
-                } else {
-                    res->is_true = res->d = res->is_str
-                        ? (res->s.s && val.s.s ?strcmp(res->s.s, val.s.s) != 0 :1)
-                        : res->is_str != val.is_str || res->d != val.d;
-                }
-            }
-            res->is_str = 0;
-
-        } else if ((str[0] == '=' && str[1] == '~') ||
-                   (str[0] == '!' && str[1] == '~')) {
-            eq_done = 1;
-            err = cmp_expr(filt, data, fn, str+2, end, &val);
+        } else {
+            // =~, !~
             if (!val.is_str || !res->is_str) {
                 hts_expr_val_free(&val);
                 return -1;
@@ -878,7 +843,7 @@ static int eq_expr(hts_filter_t *filt, void *data, hts_expr_sym_func *fn,
                     }
                 }
                 res->is_true = res->d = regexec(preg, res->s.s, 0, NULL, 0) == 0
-                    ? *str == '='  // matcn
+                    ? *str == '='  // match
                     : *str == '!'; // no-match
                 if (preg == &preg_)
                     regfree(preg);
@@ -889,15 +854,12 @@ static int eq_expr(hts_filter_t *filt, void *data, hts_expr_sym_func *fn,
             res->is_str = 0;
         }
 
-        if (eq_done && ((!hts_expr_val_exists(&val)) || !hts_expr_val_exists(res)))
+        if (!hts_expr_val_exists(&val) || !hts_expr_val_exists(res))
             hts_expr_val_undef(res);
         hts_expr_val_free(&val);
-
-        if (!eq_done || err)
-            break;
     }
 
-    return err ? -1 : 0;
+    return 0;
 }
 
 /*
