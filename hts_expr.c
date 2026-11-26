@@ -42,6 +42,9 @@ DEALINGS IN THE SOFTWARE.  */
 #include "htslib/hts_log.h"
 #include "textutils_internal.h"
 
+// Maximum recursion depth
+#define MAX_EXPR_DEPTH 100
+
 // Could also cache hts_expr_val_t stack here for kstring reuse?
 #define MAX_REGEX 10
 struct hts_filter_t {
@@ -52,6 +55,19 @@ struct hts_filter_t {
     char *preg_str[MAX_REGEX];  // Source of each preg[], NULL if not compiled
     int depth;
 };
+
+/* Utility macro for checking max depth */
+#define INCR_MAX_DEPTH \
+do {                                                    \
+    if (++filt->depth > MAX_EXPR_DEPTH) {               \
+        hts_log_error("Expression depth too high");     \
+        hts_expr_val_undef(res);                        \
+        filt->depth--;                                  \
+        return -1;                                      \
+    }                                                   \
+} while (0)
+
+#define DECR_MAX_DEPTH filt->depth--
 
 /*
  * Valid ranges for int64 arithmetic when operating on doubles.
@@ -395,7 +411,9 @@ static int unary_expr(hts_filter_t *filt, void *data, hts_expr_sym_func *fn,
             res->is_true = res->d != 0;
         }
     } else if (*str == '!') {
+        INCR_MAX_DEPTH;
         err = unary_expr(filt, data, fn, str+1, end, res);
+        DECR_MAX_DEPTH;
         if (res->is_true) {
             // Any explicitly true value becomes false
             res->d = res->is_true = 0;
@@ -415,7 +433,9 @@ static int unary_expr(hts_filter_t *filt, void *data, hts_expr_sym_func *fn,
         }
         res->is_str = 0;
     } else if (*str == '~') {
+        INCR_MAX_DEPTH;
         err = unary_expr(filt, data, fn, str+1, end, res);
+        DECR_MAX_DEPTH;
         if (!hts_expr_val_exists(res)) {
             hts_expr_val_undef(res);
         } else {
@@ -681,7 +701,9 @@ static int cmp_expr(hts_filter_t *filt, void *data, hts_expr_sym_func *fn,
 
     if (*str == '>' && str[1] == '=') {
         cmp_done = 1;
+        INCR_MAX_DEPTH;
         err = cmp_expr(filt, data, fn, str+2, end, &val);
+        DECR_MAX_DEPTH;
         if (!hts_expr_val_exists(res) || !hts_expr_val_exists(&val)) {
             hts_expr_val_undef(res);
         } else {
@@ -693,7 +715,9 @@ static int cmp_expr(hts_filter_t *filt, void *data, hts_expr_sym_func *fn,
         }
     } else if (*str == '>') {
         cmp_done = 1;
+        INCR_MAX_DEPTH;
         err = cmp_expr(filt, data, fn, str+1, end, &val);
+        DECR_MAX_DEPTH;
         if (!hts_expr_val_exists(res) || !hts_expr_val_exists(&val)) {
             hts_expr_val_undef(res);
         } else {
@@ -705,7 +729,9 @@ static int cmp_expr(hts_filter_t *filt, void *data, hts_expr_sym_func *fn,
         }
     } else if (*str == '<' && str[1] == '=') {
         cmp_done = 1;
+        INCR_MAX_DEPTH;
         err = cmp_expr(filt, data, fn, str+2, end, &val);
+        DECR_MAX_DEPTH;
         if (!hts_expr_val_exists(res) || !hts_expr_val_exists(&val)) {
             hts_expr_val_undef(res);
         } else {
@@ -717,7 +743,9 @@ static int cmp_expr(hts_filter_t *filt, void *data, hts_expr_sym_func *fn,
         }
     } else if (*str == '<') {
         cmp_done = 1;
+        INCR_MAX_DEPTH;
         err = cmp_expr(filt, data, fn, str+1, end, &val);
+        DECR_MAX_DEPTH;
         if (!hts_expr_val_exists(res) || !hts_expr_val_exists(&val)) {
             hts_expr_val_undef(res);
         } else {
@@ -758,7 +786,10 @@ static int eq_expr(hts_filter_t *filt, void *data, hts_expr_sym_func *fn,
     // numeric vs string is false
     if (str[0] == '=' && str[1] == '=') {
         eq_done = 1;
-        if ((err = eq_expr(filt, data, fn, str+2, end, &val))) {
+        INCR_MAX_DEPTH;
+        err = eq_expr(filt, data, fn, str+2, end, &val);
+        DECR_MAX_DEPTH;
+        if (err) {
             res->is_true = res->d = 0;
         } else {
             if (!hts_expr_val_exists(res) || !hts_expr_val_exists(&val)) {
@@ -773,7 +804,10 @@ static int eq_expr(hts_filter_t *filt, void *data, hts_expr_sym_func *fn,
 
     } else if (str[0] == '!' && str[1] == '=') {
         eq_done = 1;
-        if ((err = eq_expr(filt, data, fn, str+2, end, &val))) {
+        INCR_MAX_DEPTH;
+        err = eq_expr(filt, data, fn, str+2, end, &val);
+        DECR_MAX_DEPTH;
+        if (err) {
             res->is_true = res->d = 0;
         } else {
             if (!hts_expr_val_exists(res) || !hts_expr_val_exists(&val)) {
@@ -789,7 +823,9 @@ static int eq_expr(hts_filter_t *filt, void *data, hts_expr_sym_func *fn,
     } else if ((str[0] == '=' && str[1] == '~') ||
                (str[0] == '!' && str[1] == '~')) {
         eq_done = 1;
+        INCR_MAX_DEPTH;
         err = eq_expr(filt, data, fn, str+2, end, &val);
+        DECR_MAX_DEPTH;
         if (!val.is_str || !res->is_str) {
             hts_expr_val_free(&val);
             return -1;
@@ -930,13 +966,9 @@ static int and_expr(hts_filter_t *filt, void *data, hts_expr_sym_func *fn,
 
 static int expression(hts_filter_t *filt, void *data, hts_expr_sym_func *fn,
                       char *str, char **end, hts_expr_val_t *res) {
-    if (++filt->depth > 100) {
-        hts_log_error("Expression depth too high");
-        hts_expr_val_undef(res);
-        return -1;
-    }
+    INCR_MAX_DEPTH;
     int ret = and_expr(filt, data, fn, str, end, res);
-    filt->depth--;
+    DECR_MAX_DEPTH;
     return ret;
 }
 
