@@ -298,6 +298,11 @@ int test(void) {
         { 1,  1,      NULL, "exists(0)"},
         { 0,  0,      NULL, "exists(null)"},
         { 1,  1,      NULL, "exists(null-but-true)"},
+
+        // left-to-right processing check
+        { 0,  0,      NULL, "1<=2>1"},
+        { 0,  0,      NULL, "3>2>1"},
+        { 1,  1,      NULL, "2==2==1"},
     };
 
     int i, res = 0;
