@@ -695,71 +695,69 @@ static int cmp_expr(hts_filter_t *filt, void *data, hts_expr_sym_func *fn,
                     char *str, char **end, hts_expr_val_t *res) {
     if (bitor_expr(filt, data, fn, str, end, res)) return -1;
 
-    str = ws(*end);
-    hts_expr_val_t val = HTS_EXPR_VAL_INIT;
-    int err = 0, cmp_done = 0;
+    int err = 0;
+    for (;;) {
+        str = ws(*end);
+        hts_expr_val_t val = HTS_EXPR_VAL_INIT;
+        int cmp_done = 0;
 
-    if (*str == '>' && str[1] == '=') {
-        cmp_done = 1;
-        INCR_MAX_DEPTH;
-        err = cmp_expr(filt, data, fn, str+2, end, &val);
-        DECR_MAX_DEPTH;
-        if (!hts_expr_val_exists(res) || !hts_expr_val_exists(&val)) {
-            hts_expr_val_undef(res);
-        } else {
-            res->is_true=res->d
-                = res->is_str && res->s.s && val.is_str && val.s.s
-                ? strcmp(res->s.s, val.s.s) >= 0
-                : !res->is_str && !val.is_str && res->d >= val.d;
-            res->is_str = 0;
+        if (*str == '>' && str[1] == '=') {
+            cmp_done = 1;
+            err = bitor_expr(filt, data, fn, str+2, end, &val);
+            if (!hts_expr_val_exists(res) || !hts_expr_val_exists(&val)) {
+                hts_expr_val_undef(res);
+            } else {
+                res->is_true=res->d
+                    = res->is_str && res->s.s && val.is_str && val.s.s
+                    ? strcmp(res->s.s, val.s.s) >= 0
+                    : !res->is_str && !val.is_str && res->d >= val.d;
+                res->is_str = 0;
+            }
+        } else if (*str == '>') {
+            cmp_done = 1;
+            err = bitor_expr(filt, data, fn, str+1, end, &val);
+            if (!hts_expr_val_exists(res) || !hts_expr_val_exists(&val)) {
+                hts_expr_val_undef(res);
+            } else {
+                res->is_true=res->d
+                    = res->is_str && res->s.s && val.is_str && val.s.s
+                    ? strcmp(res->s.s, val.s.s) > 0
+                    : !res->is_str && !val.is_str && res->d > val.d;
+                res->is_str = 0;
+            }
+        } else if (*str == '<' && str[1] == '=') {
+            cmp_done = 1;
+            err = bitor_expr(filt, data, fn, str+2, end, &val);
+            if (!hts_expr_val_exists(res) || !hts_expr_val_exists(&val)) {
+                hts_expr_val_undef(res);
+            } else {
+                res->is_true=res->d
+                    = res->is_str && res->s.s && val.is_str && val.s.s
+                    ? strcmp(res->s.s, val.s.s) <= 0
+                    : !res->is_str && !val.is_str && res->d <= val.d;
+                res->is_str = 0;
+            }
+        } else if (*str == '<') {
+            cmp_done = 1;
+            err = bitor_expr(filt, data, fn, str+1, end, &val);
+            if (!hts_expr_val_exists(res) || !hts_expr_val_exists(&val)) {
+                hts_expr_val_undef(res);
+            } else {
+                res->is_true=res->d
+                    = res->is_str && res->s.s && val.is_str && val.s.s
+                    ? strcmp(res->s.s, val.s.s) < 0
+                    : !res->is_str && !val.is_str && res->d < val.d;
+                res->is_str = 0;
+            }
         }
-    } else if (*str == '>') {
-        cmp_done = 1;
-        INCR_MAX_DEPTH;
-        err = cmp_expr(filt, data, fn, str+1, end, &val);
-        DECR_MAX_DEPTH;
-        if (!hts_expr_val_exists(res) || !hts_expr_val_exists(&val)) {
+
+        if (cmp_done && (!hts_expr_val_exists(&val) || !hts_expr_val_exists(res)))
             hts_expr_val_undef(res);
-        } else {
-            res->is_true=res->d
-                = res->is_str && res->s.s && val.is_str && val.s.s
-                ? strcmp(res->s.s, val.s.s) > 0
-                : !res->is_str && !val.is_str && res->d > val.d;
-            res->is_str = 0;
-        }
-    } else if (*str == '<' && str[1] == '=') {
-        cmp_done = 1;
-        INCR_MAX_DEPTH;
-        err = cmp_expr(filt, data, fn, str+2, end, &val);
-        DECR_MAX_DEPTH;
-        if (!hts_expr_val_exists(res) || !hts_expr_val_exists(&val)) {
-            hts_expr_val_undef(res);
-        } else {
-            res->is_true=res->d
-                = res->is_str && res->s.s && val.is_str && val.s.s
-                ? strcmp(res->s.s, val.s.s) <= 0
-                : !res->is_str && !val.is_str && res->d <= val.d;
-            res->is_str = 0;
-        }
-    } else if (*str == '<') {
-        cmp_done = 1;
-        INCR_MAX_DEPTH;
-        err = cmp_expr(filt, data, fn, str+1, end, &val);
-        DECR_MAX_DEPTH;
-        if (!hts_expr_val_exists(res) || !hts_expr_val_exists(&val)) {
-            hts_expr_val_undef(res);
-        } else {
-            res->is_true=res->d
-                = res->is_str && res->s.s && val.is_str && val.s.s
-                ? strcmp(res->s.s, val.s.s) < 0
-                : !res->is_str && !val.is_str && res->d < val.d;
-            res->is_str = 0;
-        }
+        hts_expr_val_free(&val);
+
+        if (!cmp_done || err)
+            break;
     }
-
-    if (cmp_done && (!hts_expr_val_exists(&val) || !hts_expr_val_exists(res)))
-        hts_expr_val_undef(res);
-    hts_expr_val_free(&val);
 
     return err ? -1 : 0;
 }
@@ -776,129 +774,128 @@ static int eq_expr(hts_filter_t *filt, void *data, hts_expr_sym_func *fn,
                    char *str, char **end, hts_expr_val_t *res) {
     if (cmp_expr(filt, data, fn, str, end, res)) return -1;
 
-    str = ws(*end);
+    int err = 0;
+    for (;;) {
+        str = ws(*end);
+        hts_expr_val_t val = HTS_EXPR_VAL_INIT;
+        int eq_done = 0;
 
-    int err = 0, eq_done = 0;
-    hts_expr_val_t val = HTS_EXPR_VAL_INIT;
-
-    // numeric vs numeric comparison is as expected
-    // string vs string comparison is as expected
-    // numeric vs string is false
-    if (str[0] == '=' && str[1] == '=') {
-        eq_done = 1;
-        INCR_MAX_DEPTH;
-        err = eq_expr(filt, data, fn, str+2, end, &val);
-        DECR_MAX_DEPTH;
-        if (err) {
-            res->is_true = res->d = 0;
-        } else {
-            if (!hts_expr_val_exists(res) || !hts_expr_val_exists(&val)) {
-                hts_expr_val_undef(res);
+        // numeric vs numeric comparison is as expected
+        // string vs string comparison is as expected
+        // numeric vs string is false
+        if (str[0] == '=' && str[1] == '=') {
+            eq_done = 1;
+            err = cmp_expr(filt, data, fn, str+2, end, &val);
+            if (err) {
+                res->is_true = res->d = 0;
             } else {
-                res->is_true = res->d = res->is_str
-                    ? (res->s.s && val.s.s ?strcmp(res->s.s, val.s.s)==0 :0)
-                    : !res->is_str && !val.is_str && res->d == val.d;
-            }
-        }
-        res->is_str = 0;
-
-    } else if (str[0] == '!' && str[1] == '=') {
-        eq_done = 1;
-        INCR_MAX_DEPTH;
-        err = eq_expr(filt, data, fn, str+2, end, &val);
-        DECR_MAX_DEPTH;
-        if (err) {
-            res->is_true = res->d = 0;
-        } else {
-            if (!hts_expr_val_exists(res) || !hts_expr_val_exists(&val)) {
-                hts_expr_val_undef(res);
-            } else {
-                res->is_true = res->d = res->is_str
-                    ? (res->s.s && val.s.s ?strcmp(res->s.s, val.s.s) != 0 :1)
-                    : res->is_str != val.is_str || res->d != val.d;
-            }
-        }
-        res->is_str = 0;
-
-    } else if ((str[0] == '=' && str[1] == '~') ||
-               (str[0] == '!' && str[1] == '~')) {
-        eq_done = 1;
-        INCR_MAX_DEPTH;
-        err = eq_expr(filt, data, fn, str+2, end, &val);
-        DECR_MAX_DEPTH;
-        if (!val.is_str || !res->is_str) {
-            hts_expr_val_free(&val);
-            return -1;
-        }
-
-        // One slot in the cache per match in the expression, even if this
-        // match is skipped below, so it doesn't depend on the data.
-        int idx = filt->curr_regex++;
-
-        if (val.s.s && res->s.s && val.is_true >= 0 && res->is_true >= 0) {
-            regex_t preg_, *preg;
-            char **preg_str = idx < MAX_REGEX ? &filt->preg_str[idx] : NULL;
-
-            preg = preg_str ? &filt->preg[idx] : &preg_;
-
-            // Compile regex if not seen before.  The pattern may come from
-            // the data too, so it could also differ from the cached one.
-            if (!preg_str || !*preg_str || strcmp(*preg_str, val.s.s) != 0) {
-                if (preg_str && *preg_str) {
-                    regfree(preg);
-                    free(*preg_str);
-                    *preg_str = NULL;
+                if (!hts_expr_val_exists(res) || !hts_expr_val_exists(&val)) {
+                    hts_expr_val_undef(res);
+                } else {
+                    res->is_true = res->d = res->is_str
+                        ? (res->s.s && val.s.s ?strcmp(res->s.s, val.s.s)==0 :0)
+                        : !res->is_str && !val.is_str && res->d == val.d;
                 }
+            }
+            res->is_str = 0;
 
-                // Sanity check for known cases that can cause memory
-                // exhaustion.
-                const char *cp = val.s.s, *cp_end = val.s.s + val.s.l;
-#define MAX_NQUANT 5
-                int nquant = 0;
-                while (cp < cp_end) {
-                    if (*cp == '+' || *cp == '*' || *cp == '?') {
-                        if (++nquant >= MAX_NQUANT)
-                            break;
-                    } else if (*cp != ')') {
-                        nquant = 0;
+        } else if (str[0] == '!' && str[1] == '=') {
+            eq_done = 1;
+            err = cmp_expr(filt, data, fn, str+2, end, &val);
+            if (err) {
+                res->is_true = res->d = 0;
+            } else {
+                if (!hts_expr_val_exists(res) || !hts_expr_val_exists(&val)) {
+                    hts_expr_val_undef(res);
+                } else {
+                    res->is_true = res->d = res->is_str
+                        ? (res->s.s && val.s.s ?strcmp(res->s.s, val.s.s) != 0 :1)
+                        : res->is_str != val.is_str || res->d != val.d;
+                }
+            }
+            res->is_str = 0;
+
+        } else if ((str[0] == '=' && str[1] == '~') ||
+                   (str[0] == '!' && str[1] == '~')) {
+            eq_done = 1;
+            err = cmp_expr(filt, data, fn, str+2, end, &val);
+            if (!val.is_str || !res->is_str) {
+                hts_expr_val_free(&val);
+                return -1;
+            }
+
+            // One slot in the cache per match in the expression, even if this
+            // match is skipped below, so it doesn't depend on the data.
+            int idx = filt->curr_regex++;
+
+            if (val.s.s && res->s.s && val.is_true >= 0 && res->is_true >= 0) {
+                regex_t preg_, *preg;
+                char **preg_str = idx < MAX_REGEX ? &filt->preg_str[idx] : NULL;
+
+                preg = preg_str ? &filt->preg[idx] : &preg_;
+
+                // Compile regex if not seen before.  The pattern may come from
+                // the data too, so it could also differ from the cached one.
+                if (!preg_str || !*preg_str || strcmp(*preg_str, val.s.s) != 0) {
+                    if (preg_str && *preg_str) {
+                        regfree(preg);
+                        free(*preg_str);
+                        *preg_str = NULL;
                     }
-                    cp++;
-                }
 
-                int ec = REG_BADRPT;
-                if (nquant < MAX_NQUANT)
-                    ec = regcomp(preg, val.s.s, REG_EXTENDED | REG_NOSUB);
-                if (ec != 0) {
-                    char errbuf[1024];
-                    regerror(ec, preg, errbuf, 1024);
-                    fprintf(stderr, "Failed regex: %.1024s\n", errbuf);
-                    hts_expr_val_undef(res);
-                    hts_expr_val_free(&val);
-                    return -1;
-                }
+                    // Sanity check for known cases that can cause memory
+                    // exhaustion.
+                    const char *cp = val.s.s, *cp_end = val.s.s + val.s.l;
+#define MAX_NQUANT 5
+                    int nquant = 0;
+                    while (cp < cp_end) {
+                        if (*cp == '+' || *cp == '*' || *cp == '?') {
+                            if (++nquant >= MAX_NQUANT)
+                                break;
+                        } else if (*cp != ')') {
+                            nquant = 0;
+                        }
+                        cp++;
+                    }
 
-                if (preg_str && !(*preg_str = strdup(val.s.s))) {
+                    int ec = REG_BADRPT;
+                    if (nquant < MAX_NQUANT)
+                        ec = regcomp(preg, val.s.s, REG_EXTENDED | REG_NOSUB);
+                    if (ec != 0) {
+                        char errbuf[1024];
+                        regerror(ec, preg, errbuf, 1024);
+                        fprintf(stderr, "Failed regex: %.1024s\n", errbuf);
+                        hts_expr_val_undef(res);
+                        hts_expr_val_free(&val);
+                        return -1;
+                    }
+
+                    if (preg_str && !(*preg_str = strdup(val.s.s))) {
+                        regfree(preg);
+                        hts_expr_val_undef(res);
+                        hts_expr_val_free(&val);
+                        return -1;
+                    }
+                }
+                res->is_true = res->d = regexec(preg, res->s.s, 0, NULL, 0) == 0
+                    ? *str == '='  // matcn
+                    : *str == '!'; // no-match
+                if (preg == &preg_)
                     regfree(preg);
-                    hts_expr_val_undef(res);
-                    hts_expr_val_free(&val);
-                    return -1;
-                }
+            } else {
+                // nul regexp or input is considered false
+                res->is_true = 0;
             }
-            res->is_true = res->d = regexec(preg, res->s.s, 0, NULL, 0) == 0
-                ? *str == '='  // matcn
-                : *str == '!'; // no-match
-            if (preg == &preg_)
-                regfree(preg);
-        } else {
-            // nul regexp or input is considered false
-            res->is_true = 0;
+            res->is_str = 0;
         }
-        res->is_str = 0;
-    }
 
-    if (eq_done && ((!hts_expr_val_exists(&val)) || !hts_expr_val_exists(res)))
-        hts_expr_val_undef(res);
-    hts_expr_val_free(&val);
+        if (eq_done && ((!hts_expr_val_exists(&val)) || !hts_expr_val_exists(res)))
+            hts_expr_val_undef(res);
+        hts_expr_val_free(&val);
+
+        if (!eq_done || err)
+            break;
+    }
 
     return err ? -1 : 0;
 }
