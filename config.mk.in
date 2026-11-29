@@ -63,7 +63,7 @@ noplugin_LIBS =
 # to enable libcurl you will need to implement the following elsewhere.
 ifeq "libcurl-@libcurl@" "libcurl-enabled"
 
-LIBCURL_LIBS = -lcurl
+LIBCURL_LIBS = @LIBCURL_LIBS@
 
 plugin_OBJS += hfile_libcurl.o
 
@@ -110,6 +110,8 @@ LDFLAGS += $(noplugin_LDFLAGS)
 LIBS += $(noplugin_LIBS)
 
 endif
+
+LIBHTS_OBJS += @EXTRA_LIBHTS_OBJS@
 
 # Extra CFLAGS for specific files
 HTS_CFLAGS_AVX2 = @hts_cflags_avx2@
