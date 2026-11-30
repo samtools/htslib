@@ -2317,6 +2317,46 @@ cleanup:
     ks_free(&ks);
 }
 
+// sam_cap_mapq() tracks a query position through the CIGAR, but the CIGAR
+// query length only has to match l_qseq when the record has a SEQ.  Check
+// that soft clips and insertions on a record with SEQ "*" don't make it
+// read quality values that aren't there.
+static void test_cap_mapq_no_seq(void)
+{
+    static const char sam[] = "data:,"
+"@SQ\tSN:one\tLN:1000\n"
+"clip\t0\tone\t1\t60\t1024S\t*\t0\t0\t*\t*\n"
+"ins\t0\tone\t1\t60\t"
+    "268435455I268435455I268435455I268435455I268435455I"
+    "268435455I268435455I268435455I268435455I4S"
+"\t*\t0\t0\t*\t*\n";
+    char ref[64];
+    samFile *in = NULL;
+    sam_hdr_t *hdr = NULL;
+    bam1_t *rec = NULL;
+
+    memset(ref, 'A', sizeof(ref));
+
+    in = sam_open(sam, "r");
+    VERIFY(in != NULL, "couldn't open SAM data");
+    hdr = sam_hdr_read(in);
+    VERIFY(hdr != NULL, "couldn't read SAM header");
+    rec = bam_init1();
+    VERIFY(rec != NULL, "couldn't allocate record");
+
+    while (sam_read1(in, hdr, rec) >= 0) {
+        // With no bases there is no clip quality to add, so the returned
+        // cap stays at the threshold.
+        VERIFY(sam_cap_mapq(rec, ref, sizeof(ref), 40) == 40,
+               "unexpected sam_cap_mapq result for a record with no SEQ");
+    }
+
+cleanup:
+    bam_destroy1(rec);
+    sam_hdr_destroy(hdr);
+    if (in) sam_close(in);
+}
+
 static void test_cigar_api(void)
 {
     uint32_t *buf = NULL;
@@ -2378,6 +2418,7 @@ int main(int argc, char **argv)
     test_bam_set1_validate_size_limits();
     test_bam_set1_write_and_read_back();
     test_cigar_api();
+    test_cap_mapq_no_seq();
 
     return status;
 }

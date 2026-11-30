@@ -72,14 +72,20 @@ int sam_cap_mapq(bam1_t *b, const char *ref, hts_pos_t ref_len, int thres)
             if (j < l) break;
             x += l;
         } else if (op == BAM_CSOFT_CLIP) {
-            for (j = 0; j < l; ++j) clip_q += qual[y+j];
+            for (j = 0; j < l; ++j) {
+                if (y+j >= seq_len) break; // out of bounds
+                clip_q += qual[y+j];
+            }
+            if (j < l) break;
             clip_l += l;
             y += l;
         } else if (op == BAM_CHARD_CLIP) {
             clip_q += 13 * l;
             clip_l += l;
-        } else if (op == BAM_CINS) y += l;
-        else if (op == BAM_CREF_SKIP) x += l;
+        } else if (op == BAM_CINS) {
+            if (l > seq_len - y) break; // out of bounds
+            y += l;
+        } else if (op == BAM_CREF_SKIP) x += l;
     }
     for (i = 0, t = 1; i < mm; ++i)
         t *= (double)len / (i+1);
