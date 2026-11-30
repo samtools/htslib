@@ -303,6 +303,9 @@ int test(void) {
         { 0,  0,      NULL, "1<=2>1"},
         { 0,  0,      NULL, "3>2>1"},
         { 1,  1,      NULL, "2==2==1"},
+
+        // string vs number comparisons
+        { 0,  0,      NULL, "\"abc\" == (\"abc\" < \"b\")"},
     };
 
     int i, res = 0;
