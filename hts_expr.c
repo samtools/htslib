@@ -776,9 +776,13 @@ static int eq_expr(hts_filter_t *filt, void *data, hts_expr_sym_func *fn,
             if (!hts_expr_val_exists(res) || !hts_expr_val_exists(&val)) {
                 hts_expr_val_undef(res);
             } else {
-                int eq = res->is_str
-                    ? (res->s.s && val.s.s ? strcmp(res->s.s, val.s.s) == 0 : 0)
-                    : !val.is_str && res->d == val.d;
+                int eq;
+                if (res->is_str && val.is_str)
+                    eq = res->s.s && val.s.s && strcmp(res->s.s, val.s.s) == 0;
+                else if (!res->is_str && !val.is_str)
+                    eq = res->d == val.d;
+                else
+                    eq = 0; // string vs number
                 res->is_true = res->d = (str[0] == '=') ? eq : !eq;
             }
             res->is_str = 0;
