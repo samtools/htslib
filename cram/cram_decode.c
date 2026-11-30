@@ -3000,7 +3000,8 @@ int cram_decode_slice(cram_fd *fd, cram_container *c, cram_slice *s,
         }
         free(refs);
         refs = NULL;
-    } else if (ref_id >= 0 && s->ref != fd->ref_free && !embed_ref) {
+    } else if (ref_id >= 0 && s->ref && s->ref != fd->ref_free && !embed_ref) {
+        // Only release if cram_get_ref() was called and took a count.
         cram_ref_decr(fd->refs, ref_id);
     }
     pthread_mutex_unlock(&fd->ref_lock);
