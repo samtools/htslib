@@ -135,8 +135,6 @@ void cram_stats_dump(cram_stats *st) {
 enum cram_encoding cram_stats_encoding(cram_fd *fd, cram_stats *st) {
     int nvals;
     int64_t max_val = 0, min_val = INT64_MAX, v;
-    int64_t *vals = NULL;
-    int *freqs = NULL, vals_alloc = 0;
     int ntot HTS_UNUSED = 0;
 
 #if DEBUG_CRAM_STATS
@@ -147,49 +145,20 @@ enum cram_encoding cram_stats_encoding(cram_fd *fd, cram_stats *st) {
     for (nvals = 0, v = 0; v < MAX_STAT_VAL; v++) {
         if (!st->freqs[v])
             continue;
-        if (nvals >= vals_alloc) {
-            vals_alloc = vals_alloc ? vals_alloc*2 : 1024;
-            int64_t *vals_tmp = hts_realloc_p(vals, sizeof(*vals), vals_alloc);
-            int *freqs_tmp = hts_realloc_p(freqs, sizeof(*freqs), vals_alloc);
-            if (!vals_tmp || !freqs_tmp) {
-                free(vals_tmp  ? vals_tmp  : vals);
-                free(freqs_tmp ? freqs_tmp : freqs);
-                return E_HUFFMAN; // Cannot do much else atm
-            }
-            vals = vals_tmp;
-            freqs = freqs_tmp;
-        }
-        vals[nvals] = v;
-        freqs[nvals] = st->freqs[v];
-        ntot += freqs[nvals];
+        ntot += st->freqs[v];
         if (max_val < v) max_val = v;
         if (min_val > v) min_val = v;
         nvals++;
     }
+
     if (st->h) {
         khint_t k;
-
-        if (nvals + kh_size(st->h) >= vals_alloc) {
-            vals_alloc = vals_alloc ? vals_alloc*2 : 1024;
-            int64_t *vals_tmp = hts_realloc_p(vals, sizeof(*vals),  vals_alloc);
-            int *freqs_tmp = hts_realloc_p(freqs, sizeof(*freqs), vals_alloc);
-            if (!vals_tmp || !freqs_tmp) {
-                free(vals_tmp  ? vals_tmp  : vals);
-                free(freqs_tmp ? freqs_tmp : freqs);
-                return E_HUFFMAN; // Cannot do much else atm
-            }
-            vals = vals_tmp;
-            freqs = freqs_tmp;
-        }
-
         for (k = kh_begin(st->h); k != kh_end(st->h); k++) {
             if (!kh_exist(st->h, k))
                 continue;
 
             v = kh_key(st->h, k);
-            vals[nvals]=v;
-            freqs[nvals] = kh_val(st->h, k);
-            ntot += freqs[nvals];
+            ntot += kh_val(st->h, k);
             if (max_val < v) max_val = v;
             if (min_val > v) min_val = v;
             nvals++;
@@ -200,9 +169,6 @@ enum cram_encoding cram_stats_encoding(cram_fd *fd, cram_stats *st) {
     st->min_val = min_val;
     st->max_val = max_val;
     assert(ntot == st->nsamp);
-
-    free(vals);
-    free(freqs);
 
     /*
      * Simple policy that everything is external unless it can be
