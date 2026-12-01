@@ -4507,6 +4507,19 @@ int vcf_parse(kstring_t *s, const bcf_hdr_t *h, bcf1_t *v)
     ret = 0;
 
  err:
+    // vcf_parse_format() counts n_fmt and n_sample before the sample data
+    // is filled in, so a failure part way through leaves a record claiming
+    // FORMAT fields that it does not have.  vcf_format(), bcf_unpack() and
+    // the bcf_get_format_*() functions all go by those counts and then read
+    // v->indiv, which is either NULL on a record that has not parsed a line
+    // yet or still holds the previous line's data on a reused one.  Leaving
+    // the record consistent means a caller can safely format it, for example
+    // to quote the offending line in an error message.
+    if (ret < 0) {
+        v->n_fmt = 0;
+        v->n_sample = 0;
+        v->indiv.l = 0;
+    }
     return ret;
 }
 

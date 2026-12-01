@@ -1286,6 +1286,81 @@ void test_bcf_negative_gt_allele(void)
     kbs_destroy(rm_set);
 }
 
+// vcf_parse() counts n_fmt and n_sample before the sample data is filled in,
+// so a failure in the sample columns used to leave a record claiming FORMAT
+// fields that it does not have.  vcf_format() goes by those counts and then
+// reads v->indiv.s, which on a reused record still points at the previous
+// line's sample data, so the bad line came out with the previous line's
+// genotypes; on a record that has never parsed a line it is NULL, so
+// formatting it crashed.  See issue #2165.
+static void test_vcf_parse_error_leaves_usable_record(void)
+{
+    static const char *hdr_txt =
+        "##fileformat=VCFv4.2\n"
+        "##contig=<ID=c1>\n"
+        "##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype\">\n"
+        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS1\tS2\n";
+    static const char *good = "c1\t1\t.\tA\tG\t.\t.\t.\tGT\t0/1\t1/1";
+    // Invalid byte where the second sample's genotype should be.
+    static const char *bad  = "c1\t5\t.\tT\t.\t.\t.\t.\tGT\t./.\t\x01";
+
+    bcf_hdr_t *hdr = bcf_hdr_init("r");
+    bcf1_t *rec = bcf_init1();
+    kstring_t line = KS_INITIALIZE, out = KS_INITIALIZE;
+    int ret;
+
+    if (!hdr || !rec) error("Failed: out of memory building the test");
+    if (bcf_hdr_parse(hdr, (char *)hdr_txt) < 0)
+        error("Failed: could not parse the test header");
+
+    // A reused record must not keep the previous line's sample data.
+    line.l = 0; kputs(good, &line);
+    if (vcf_parse(&line, hdr, rec) != 0)
+        error("Failed: vcf_parse() of a good line");
+    if (rec->n_fmt != 1 || rec->n_sample != 2)
+        error("Failed: good line parsed as n_fmt %d, n_sample %d",
+              rec->n_fmt, rec->n_sample);
+
+    line.l = 0; kputs(bad, &line);
+    ret = vcf_parse(&line, hdr, rec);
+    if (ret != -2)
+        error("Failed: vcf_parse() of a bad line returned %d, expected -2",
+              ret);
+    out.l = 0;
+    if (vcf_format(hdr, rec, &out) != 0)
+        error("Failed: vcf_format() of a reused record whose samples did not"
+              " parse");
+    if (strstr(out.s, "0/1") != NULL || strstr(out.s, "1/1") != NULL)
+        error("Failed: the bad line was formatted with the previous line's"
+              " genotypes: %s", out.s);
+    if (rec->n_fmt != 0 || rec->n_sample != 0)
+        error("Failed: a reused record still claims n_fmt %d, n_sample %d"
+              " after a failed parse", rec->n_fmt, rec->n_sample);
+
+    // The same bad line into a record that has never parsed one: formatting
+    // it must not read through the NULL v->indiv.s.
+    bcf_destroy1(rec);
+    rec = bcf_init1();
+    if (!rec) error("Failed: out of memory building the test");
+    line.l = 0; kputs(bad, &line);
+    ret = vcf_parse(&line, hdr, rec);
+    if (ret != -2)
+        error("Failed: vcf_parse() of a bad line returned %d, expected -2",
+              ret);
+    out.l = 0;
+    if (vcf_format(hdr, rec, &out) != 0)
+        error("Failed: vcf_format() of a record whose samples did not parse");
+    if (bcf_unpack(rec, BCF_UN_FMT) != 0)
+        error("Failed: bcf_unpack(BCF_UN_FMT) of a record whose samples did"
+              " not parse");
+    if (rec->n_fmt != 0 || rec->n_sample != 0)
+        error("Failed: after a failed parse the record still claims n_fmt %d,"
+              " n_sample %d", rec->n_fmt, rec->n_sample);
+
+    ks_free(&line); ks_free(&out);
+    bcf_destroy1(rec); bcf_hdr_destroy(hdr);
+}
+
 int main(int argc, char **argv)
 {
     char *fname = argc>1 ? argv[1] : "rmme.bcf";
@@ -1309,5 +1384,6 @@ int main(int argc, char **argv)
     test_hdr_append_keeps_existing_ids_valid();
     test_undeclared_names_grow_header();
     test_bcf_negative_gt_allele();
+    test_vcf_parse_error_leaves_usable_record();
     return 0;
 }
