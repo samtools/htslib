@@ -2338,6 +2338,68 @@ cleanup:
     free(buf);
 }
 
+static void *plp_cb_expected;
+static int plp_cb_got_expected_construct;
+static int plp_cb_got_expected_destruct;
+static void *plp_cb_construct_arg;
+static void *plp_cb_destruct_arg;
+
+static int plp_cb_construct(void *data, const bam1_t *b, bam_pileup_cd *cd)
+{
+    plp_cb_construct_arg = data;
+    if (data == plp_cb_expected) plp_cb_got_expected_construct = 1;
+    return 0;
+}
+
+static int plp_cb_destruct(void *data, const bam1_t *b, bam_pileup_cd *cd)
+{
+    plp_cb_destruct_arg = data;
+    if (data == plp_cb_expected) plp_cb_got_expected_destruct = 1;
+    return 0;
+}
+
+// The per-read pileup callbacks are documented in sam.h to be "given the
+// data argument (specified in bam_plp_init)".  bam_plp_init() used to store
+// that argument only when it was also given a read function, so with the
+// push interface (func == NULL) both callbacks were handed NULL instead,
+// and any per-read state they keep would have been unreachable.
+static void test_plp_callback_data(void)
+{
+    int my_data = 0;
+    uint32_t cigar[1] = { 4U << BAM_CIGAR_SHIFT | BAM_CMATCH };
+    bam1_t *b = bam_init1();
+    bam_plp_t plp = NULL;
+
+    VERIFY(b != NULL, "failed to initialize BAM struct.");
+    VERIFY(bam_set1(b, 0, NULL, 0, 0, 100, 60, 1, cigar, -1, 0, 0, 4,
+                    "ACGT", NULL, 0) >= 0,
+           "bam_set1() failed to build a 4M read at chr1:101.");
+
+    plp_cb_expected = &my_data;
+    plp_cb_got_expected_construct = plp_cb_got_expected_destruct = 0;
+    plp_cb_construct_arg = plp_cb_destruct_arg = &plp_cb_construct_arg;
+
+    plp = bam_plp_init(NULL, &my_data);   // push interface: no read function
+    VERIFY(plp != NULL, "bam_plp_init() failed.");
+    bam_plp_constructor(plp, plp_cb_construct);
+    bam_plp_destructor(plp, plp_cb_destruct);
+
+    VERIFY(bam_plp_push(plp, b) >= 0, "bam_plp_push() failed.");
+    bam_plp_destroy(plp);   // runs the destructor for the buffered read
+    plp = NULL;
+
+    if (!plp_cb_got_expected_construct)
+        fail("%s: pileup constructor got data %p instead of %p", __func__,
+             plp_cb_construct_arg, plp_cb_expected);
+    if (!plp_cb_got_expected_destruct)
+        fail("%s: pileup destructor got data %p instead of %p", __func__,
+             plp_cb_destruct_arg, plp_cb_expected);
+
+ cleanup:
+    if (plp) bam_plp_destroy(plp);
+    bam_destroy1(b);
+}
+
 int main(int argc, char **argv)
 {
     int i;
@@ -2378,6 +2440,7 @@ int main(int argc, char **argv)
     test_bam_set1_validate_size_limits();
     test_bam_set1_write_and_read_back();
     test_cigar_api();
+    test_plp_callback_data();
 
     return status;
 }
