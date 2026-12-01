@@ -422,7 +422,7 @@ static char *escape_query(const char *qs) {
     }
 
     for (i = 0; i < length; i++) {
-        int c = qs[i];
+        unsigned char c = qs[i];
 
         if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
              c == '_' || c == '-' || c == '~' || c == '.' || c == '/' || c == '=' || c == '&') {
@@ -451,7 +451,7 @@ static char *escape_path(const char *path) {
     }
 
     for (i = 0; i < length; i++) {
-        int c = path[i];
+        unsigned char c = path[i];
 
         if (c == '?') break; // don't escape ? or beyond
 
