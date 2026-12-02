@@ -54,6 +54,7 @@ run_test('test_vcf_api',$opts,out=>'test-vcf-api.out',needed_by=>'test_vcf_sweep
 run_test('test_bcf2vcf',$opts);
 run_test('test_vcf_sweep',$opts,out=>'test-vcf-sweep.out');
 run_test('test_vcf_various',$opts);
+run_test('test_htsfile_close',$opts);
 run_test('test_vcf_44', $opts);
 run_test('test_bcf_sr_sort',$opts);
 run_test('test_bcf_sr_no_index',$opts);
@@ -1195,6 +1196,49 @@ sub test_vcf_various
     # See htslib issue 1534
     test_cmd($opts, %args, out => "modhdr.expected.vcf",
         cmd => "$$opts{path}/test_view $$opts{path}/modhdr.vcf.gz chr22:1-2");
+}
+
+sub test_htsfile_close
+{
+    my ($opts) = @_;
+    my $test = 'test_htsfile_close';
+
+    unless (-c '/dev/full' && -w '/dev/full') {
+        print "$test: .. skipping (/dev/full unavailable)\n\n";
+        return;
+    }
+
+    open(my $sam, '<', "$$opts{path}/ce#1.sam") or die "ce#1.sam: $!";
+    my $sam_record = join '', grep { !/^@/ } <$sam>;
+    close($sam) or die "ce#1.sam: $!";
+    $sam_record =~ s/\015?\012/\n/g;
+
+    for my $case (
+        ['SAM', '-c -H', 'ce#1.sam', qr/\A\Q$sam_record\E\z/],
+        ['VCF', '-c', 'formatmissing.vcf', qr/^1\t100\ta\tA\tT\t/m],
+    ) {
+        my ($name, $flags, $input, $record) = @$case;
+        my $cmd = "$$opts{bin}/htsfile $flags $$opts{path}/$input";
+
+        my ($ret, $out, $err) = _cmd3($cmd);
+        $out =~ s/\015?\012/\n/g if defined $out;
+        if ($ret == 0 && defined $out && $out =~ $record) {
+            passed($opts, "$test $name normal output");
+        } else {
+            failed($opts, "$test $name normal output",
+                   "status $ret, stderr: " . ($err // ''));
+        }
+
+        ($ret, $out, $err) = _cmd3("$cmd > /dev/full");
+        if ($ret == 1 && defined $err &&
+            $err =~ /^htsfile: closing standard output failed/m &&
+            $err !~ /writing .* failed/) {
+            passed($opts, "$test $name close failure");
+        } else {
+            failed($opts, "$test $name close failure",
+                   "status $ret, stderr: " . ($err // ''));
+        }
+    }
 }
 
 sub test_vcf_44
