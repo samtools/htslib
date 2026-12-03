@@ -2413,6 +2413,20 @@ static refs_t *refs_load_fai(refs_t *r_orig, const char *fn, int is_err) {
             cp++;
         e->line_length = strtol(cp, &cp, 10);
 
+        // A line width of zero marks a raw sequence with no line breaks,
+        // otherwise load_ref_portion() divides by bases_per_line and relies
+        // on line_length >= bases_per_line when removing the line endings.
+        if (e->length < 0 || e->offset < 0 || e->bases_per_line < 0
+            || e->line_length < 0
+            || (e->line_length > 0
+                && (e->bases_per_line == 0
+                    || e->line_length < e->bases_per_line))) {
+            hts_log_error("Malformed index file %s: bad length, offset or "
+                          "line width for \"%s\"", fai_fn, line);
+            free(e);
+            goto err;
+        }
+
         // filename
         e->fn = r->fn;
 
