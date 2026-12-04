@@ -230,12 +230,13 @@ static int bgzf_idx_flush(BGZF *fp,
                           size_t block_uncomp_len, size_t block_comp_len) {
     mtaux_t *mt = fp->mt;
 
+    pthread_mutex_lock(&mt->idx_m);
+
     if (!mt->idx_cache.e) {
         mt->block_written++;
+        pthread_mutex_unlock(&mt->idx_m);
         return 0;
     }
-
-    pthread_mutex_lock(&mt->idx_m);
 
     hts_idx_cache_entry *e = mt->idx_cache.e;
     int i;
