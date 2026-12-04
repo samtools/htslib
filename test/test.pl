@@ -402,6 +402,8 @@ sub ce_fa_to_md5_cache {
                  CHROMOSOME_X     => '6f9368fd2192c89c613718399d2d31fc',
                  CHROMOSOME_MtDNA => 'cd05857ece6411f40257a565ccfe15bb');
 
+    my @m5_list;
+
     my $m5_dir = "$$opts{tmp}/md5";
     if (!-d $m5_dir) {
         mkdir($m5_dir) || die "Couldn't make directory $m5_dir\n";
@@ -421,6 +423,7 @@ sub ce_fa_to_md5_cache {
             if (!exists($csums{$name})) {
                 die "Unexpected fasta entry : $name\n";
             }
+            push(@m5_list, $csums{$name});
             @p = $csums{$name} =~ /^(..)(..)(.*)/;
             foreach my $subdir ("$m5_dir/$p[0]", "$m5_dir/$p[0]/$p[1]") {
                 if (! -e "$subdir") {
@@ -442,6 +445,7 @@ sub ce_fa_to_md5_cache {
     }
     close($fa) || die "Error reading $$opts{path}/ce.fa : $!\n";
     $$opts{m5_dir} = $m5_dir;
+    $$opts{m5_list} = \@m5_list;
 }
 
 
@@ -1631,10 +1635,7 @@ sub ref_cache_running {
 # Check that state from one request (Range, Content-Length) is not
 # carried over to the next request on a keep-alive connection.
 sub ref_cache_keep_alive {
-    my ($port, $m5_dir) = @_;
-    my ($ref) = glob("$m5_dir/*/*/*");
-    die "No reference files in $m5_dir\n" if (!$ref);
-    my $md5 = join('', (split(/\//, $ref))[-3 .. -1]);
+    my ($port, $md5) = @_;
     my $sock = IO::Socket::INET->new(Proto => 'tcp', PeerHost => 'localhost',
                                      PeerPort => $port)
         || die "Couldn't connect to ref-cache on port $port: $!\n";
@@ -1675,6 +1676,7 @@ sub test_ref_cache {
     my $count = 0;
     my $m5_dir  = $$opts{m5_dir};
     my $m5_dir2;
+    my $m5_list;
     my $pid1;
     my $pid2;
     my $ports;
@@ -1687,7 +1689,7 @@ sub test_ref_cache {
         mkdir($m5_dir2)
             || die "Couldn't make directory $m5_dir2 $!\n";
 
-        if ($m5_dir || !-d $m5_dir) {
+        if (!$m5_dir || !-d $m5_dir) {
             ce_fa_to_md5_cache($opts);
             $m5_dir  = $$opts{m5_dir};
         }
@@ -1726,7 +1728,7 @@ sub test_ref_cache {
             select(undef, undef, undef, 0.1);
         } while (!ref_cache_running($pid2, $ports->[1]) && ++$wcount < 100);
 
-        ref_cache_keep_alive($ports->[0], $m5_dir);
+        ref_cache_keep_alive($ports->[0], $$opts{m5_list}->[0]);
 
         my $sam = "ref_cache/ce_m5.sam";
         # Convert SAM to CRAM, getting refs from file
