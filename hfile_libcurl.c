@@ -372,10 +372,12 @@ static int append_header(hdrlist *hdrs, const char *data, int dup) {
 
 static void free_headers(hdrlist *hdrs, int completely) {
     unsigned int i;
-    for (i = 0; i < hdrs->num; i++) {
-        free(hdrs->list[i].data);
-        hdrs->list[i].data = NULL;
-        hdrs->list[i].next = NULL;
+    if (hdrs->list) {
+        for (i = 0; i < hdrs->num; i++) {
+            free(hdrs->list[i].data);
+            hdrs->list[i].data = NULL;
+            hdrs->list[i].next = NULL;
+        }
     }
     hdrs->num = 0;
     if (completely) {
@@ -1544,7 +1546,10 @@ error:
     save = errno;
     if (fp->easy) curl_easy_cleanup(fp->easy);
     if (fp->multi) curl_multi_cleanup(fp->multi);
-    free_headers(&fp->headers.extra, 1);
+    if (headers)
+        *headers = fp->headers;
+    else
+        free_headers(&fp->headers.extra, 1);
     hfile_destroy((hFILE *) fp);
     errno = save;
     return NULL;
