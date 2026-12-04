@@ -1662,6 +1662,39 @@ sub ref_cache_keep_alive {
         if ($got ne $expected);
 }
 
+# Check that a blank line ending in a bare LF (i.e. with no preceding CR) is
+# recognised as the end of the headers.  Also sends a long header so the
+# request lines wrap around the end of the parser's input buffer.
+sub ref_cache_line_ends {
+    my ($port) = @_;
+    my $sock = IO::Socket::INET->new(Proto => 'tcp', PeerHost => 'localhost',
+                                     PeerPort => $port)
+        || die "Couldn't connect to ref-cache on port $port: $!\n";
+    my $resp = '';
+    eval {
+        local $SIG{ALRM} = sub { die "Timed out\n" };
+        alarm(10);
+        $sock->send("GET /hello HTTP/1.1\r\nHost: localhost\r\n\n");
+        select(undef, undef, undef, 0.1);
+        $sock->send("\nGET /hello HTTP/1.1\r\nX-Pad: " . ('A' x 820)
+                    . "\r\n\r\n");
+        select(undef, undef, undef, 0.1);
+        $sock->send("GET /hello HTTP/1.1\r\nConnection: close\r\n\r\n");
+        my $buffer;
+        while (defined($sock->recv($buffer, 65536)) && length($buffer)) {
+            $resp .= $buffer;
+        }
+        alarm(0);
+    };
+    alarm(0);
+    $sock->close();
+    die $@ if ($@ && $@ ne "Timed out\n");
+    my $got = join(' ', $resp =~ m{HTTP/1\.[01] (\d{3}) }g);
+    my $expected = '200 200 200';
+    die "ref-cache line endings: expected status '$expected', got '$got'\n"
+        if ($got ne $expected);
+}
+
 sub test_ref_cache {
     my ($opts) = @_;
 
@@ -1729,6 +1762,7 @@ sub test_ref_cache {
         } while (!ref_cache_running($pid2, $ports->[1]) && ++$wcount < 100);
 
         ref_cache_keep_alive($ports->[0], $$opts{m5_list}->[0]);
+        ref_cache_line_ends($ports->[0]);
 
         my $sam = "ref_cache/ce_m5.sam";
         # Convert SAM to CRAM, getting refs from file

@@ -179,7 +179,9 @@ static char * parser_get_line(Http_Parser *parser, size_t *len) {
     }
 
     lpos = 0;
-    if (parser->pos <= parser->out) {
+    if (parser->pos < parser->out) {
+        /* Line wraps round the end of the buffer.  Note pos == out means an
+           empty line, which has no data to copy. */
         memcpy(&line[lpos], parser->buffer + parser->out, BUF_SZ - parser->out);
         lpos += BUF_SZ - parser->out;
         parser->out = 0;
