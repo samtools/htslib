@@ -1167,8 +1167,13 @@ int sam_idx_init(htsFile *fp, sam_hdr_t *h, int min_shift, const char *fnidx) {
 int sam_idx_save(htsFile *fp) {
     if (fp->format.format == bam || fp->format.format == bcf ||
         fp->format.format == vcf || fp->format.format == sam) {
-        int ret;
+        int ret, saved_error = hts_idx_saved_error(fp->idx);
+        if (saved_error) {
+            errno = saved_error;
+            return -1;
+        }
         if ((ret = sam_state_destroy(fp)) < 0) {
+            hts_idx_set_error(fp->idx, -ret);
             errno = -ret;
             return -1;
         }
