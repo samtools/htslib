@@ -793,6 +793,10 @@ int cram_filter_container(cram_fd *in, cram_fd *out, cram_container *c,
     if (!blk)
         return -1;
     c->comp_hdr = cram_decode_compression_header(in, blk);
+    if (!c->comp_hdr) {
+        cram_free_block(blk);
+        return -1;
+    }
     in->ctr = c;
 
     // If it's multi-ref but a constant ref-id, then we can still do
