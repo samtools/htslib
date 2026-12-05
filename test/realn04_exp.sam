@@ -1,0 +1,6 @@
+@HD	VN:1.6	SO:coordinate
+@SQ	SN:MX	LN:40
+@SQ	SN:MY	LN:1
+beyond_fasta_end	0	MX	14	60	11M	*	0	0	CGTCTCCTACG	IIIIIIIIIII	BQ:Z:hhhhhhhhhhh
+deletion_off_end	0	MX	4	60	10D11M	*	0	0	CGTCTCCTACG	IIIIIIIIIII	BQ:Z:hhhhhhhhhhh
+single_base_ref	0	MY	1	60	1M	*	0	0	C	I	BQ:Z:D
