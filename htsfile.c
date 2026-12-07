@@ -102,7 +102,8 @@ static void view_sam(samFile *in, const char *filename)
  clean:
     sam_hdr_destroy(hdr);
     bam_destroy1(b);
-    if (out) hts_close(out);
+    if (out && hts_close(out) < 0)
+        error("closing standard output failed");
 }
 
 static void view_vcf(vcfFile *in, const char *filename)
@@ -146,7 +147,8 @@ static void view_vcf(vcfFile *in, const char *filename)
  clean:
     if (hdr) bcf_hdr_destroy(hdr);
     if (rec) bcf_destroy(rec);
-    if (out) hts_close(out);
+    if (out && hts_close(out) < 0)
+        error("closing standard output failed");
 }
 
 static void view_raw(hFILE *fp, const char *filename)
