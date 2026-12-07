@@ -280,7 +280,7 @@ PLUGIN_OBJS =
 
 bgzf_internal_h = bgzf_internal.h $(htslib_bgzf_h)
 cram_h = cram/cram.h $(cram_samtools_h) $(header_h) $(cram_structs_h) $(cram_io_h) cram/cram_encode.h cram/cram_decode.h cram/cram_stats.h cram/cram_codecs.h cram/cram_index.h $(htslib_cram_h)
-cram_io_h = cram/cram_io.h $(cram_misc_h)
+cram_io_h = cram/cram_io.h $(cram_misc_h) $(htslib_hts_alloc_h)
 cram_misc_h = cram/misc.h
 cram_os_h = cram/os.h $(htslib_hts_endian_h)
 cram_samtools_h = cram/cram_samtools.h $(htslib_sam_h)

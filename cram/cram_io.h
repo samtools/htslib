@@ -45,6 +45,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <stdint.h>
 
 #include "misc.h"
+#include "../htslib/hts_alloc.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -242,7 +243,7 @@ static inline int block_resize(cram_block *b, size_t len) {
 
 /* Ensure the block can hold at least another 'l' bytes */
 static inline int block_grow(cram_block *b, size_t len) {
-    return block_resize(b, BLOCK_SIZE(b) + len);
+    return block_resize(b, hts_add_sat2(BLOCK_SIZE(b), len));
 }
 
 /* Append string 's' of length 'l'. */
