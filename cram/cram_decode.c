@@ -2406,9 +2406,12 @@ int cram_decode_slice(cram_fd *fd, cram_container *c, cram_slice *s,
         //fprintf(stderr, "qsize=%d nsize=%d\n", qsize, nsize);
 #endif
 
-        if (qsize && (ds & CRAM_RL)) BLOCK_RESIZE_EXACT(s->seqs_blk, qsize+1);
-        if (qsize && (ds & CRAM_RL)) BLOCK_RESIZE_EXACT(s->qual_blk, qsize+1);
-        if (nsize && (ds & CRAM_NS)) BLOCK_RESIZE_EXACT(s->name_blk, nsize+1);
+        if (qsize && (ds & CRAM_RL))
+            BLOCK_RESIZE_EXACT(s->seqs_blk, hts_add_sat2(qsize,1));
+        if (qsize && (ds & CRAM_RL))
+            BLOCK_RESIZE_EXACT(s->qual_blk, hts_add_sat2(qsize,1));
+        if (nsize && (ds & CRAM_NS))
+            BLOCK_RESIZE_EXACT(s->name_blk, hts_add_sat2(nsize,1));
 
         // To do - consider using q_id here to usurp the quality block and
         // avoid a memcpy during decode.
@@ -3011,10 +3014,10 @@ int cram_decode_slice(cram_fd *fd, cram_container *c, cram_slice *s,
     //      (int)s->qual_blk->byte, (int)s->qual_blk->alloc,
     //      (int)s->name_blk->byte, (int)s->name_blk->alloc,
     //      (int)s->aux_blk->byte,  (int)s->aux_blk->alloc);
-    BLOCK_RESIZE_EXACT(s->seqs_blk, BLOCK_SIZE(s->seqs_blk)+1);
-    BLOCK_RESIZE_EXACT(s->qual_blk, BLOCK_SIZE(s->qual_blk)+1);
-    BLOCK_RESIZE_EXACT(s->name_blk, BLOCK_SIZE(s->name_blk)+1);
-    BLOCK_RESIZE_EXACT(s->aux_blk,  BLOCK_SIZE(s->aux_blk)+1);
+    BLOCK_RESIZE_EXACT(s->seqs_blk, hts_add_sat2(BLOCK_SIZE(s->seqs_blk),1));
+    BLOCK_RESIZE_EXACT(s->qual_blk, hts_add_sat2(BLOCK_SIZE(s->qual_blk),1));
+    BLOCK_RESIZE_EXACT(s->name_blk, hts_add_sat2(BLOCK_SIZE(s->name_blk),1));
+    BLOCK_RESIZE_EXACT(s->aux_blk,  hts_add_sat2(BLOCK_SIZE(s->aux_blk), 1));
 
     // If we're wanting BAM records, convert these up-front too.
     // This is useful when we're streaming lots of data in a
