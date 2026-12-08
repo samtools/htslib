@@ -1663,7 +1663,7 @@ sub ref_cache_keep_alive {
 }
 
 # Check that a blank line ending in a bare LF (i.e. with no preceding CR) is
-# recognised as the end of the headers.  Also sends a long header so the
+# recognised as the end of the headers.  Also sends long headers so the
 # request lines wrap around the end of the parser's input buffer.
 sub ref_cache_line_ends {
     my ($port) = @_;
@@ -1671,15 +1671,33 @@ sub ref_cache_line_ends {
                                      PeerPort => $port)
         || die "Couldn't connect to ref-cache on port $port: $!\n";
     my $resp = '';
+
+    # Size for maximum permitted header length (must match up with BUF_SZ
+    # in ref_cache/http_parser.c)
+    my $max_pad = 0x400 - length("X-Pad: \r\n");
     eval {
         local $SIG{ALRM} = sub { die "Timed out\n" };
         alarm(10);
+        # Missing CR
         $sock->send("GET /hello HTTP/1.1\r\nHost: localhost\r\n\n");
         select(undef, undef, undef, 0.1);
-        $sock->send("\nGET /hello HTTP/1.1\r\nX-Pad: " . ('A' x 820)
+
+        # Header wrap-around, everything sent at once.
+        $sock->send("GET /hello HTTP/1.1\r\nX-Pad: " . ('A' x $max_pad)
                     . "\r\n\r\n");
         select(undef, undef, undef, 0.1);
-        $sock->send("GET /hello HTTP/1.1\r\nConnection: close\r\n\r\n");
+
+        # Header wrap-around, big header sent on its own, exercising a
+        # slightly different parser state to the one above.
+        $sock->send("GET /hello HTTP/1.1\r\n");
+        $sock->send("X-Pad: " . ('B' x $max_pad)
+                    . "\r\n\r\n");
+        select(undef, undef, undef, 0.1);
+
+        # Overflowing header, should be rejected and lead to connection close.
+        $sock->send("GET /hello HTTP/1.1\r\n");
+        $sock->send("X-Pad: " . ('C' x ($max_pad + 1))
+                    . "\r\n\r\n");
         my $buffer;
         while (defined($sock->recv($buffer, 65536)) && length($buffer)) {
             $resp .= $buffer;
@@ -1690,7 +1708,7 @@ sub ref_cache_line_ends {
     $sock->close();
     die $@ if ($@ && $@ ne "Timed out\n");
     my $got = join(' ', $resp =~ m{HTTP/1\.[01] (\d{3}) }g);
-    my $expected = '200 200 200';
+    my $expected = '200 200 200 413';
     die "ref-cache line endings: expected status '$expected', got '$got'\n"
         if ($got ne $expected);
 }
