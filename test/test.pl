@@ -1069,9 +1069,11 @@ sub test_required_fields
         # FLAG, +RNAME/POS/MAPQ, +RNEXT/PNEXT (flagstat), +AUX, +SEQ
         foreach my $rf (2, 30, 222, 2050, 2562, 1023) {
             my @out;
-            foreach my $how ("$cram", "-\@2 $cram", "- < $cram") {
+            my $tv = "./test_view -i reference=$ref -i required_fields=$rf";
+            # "cat |" gives a real pipe; "< $cram" would still be seekable
+            foreach my $cmd ("$tv $cram", "$tv -\@2 $cram", "cat $cram | $tv -") {
                 my $out = "$tmp." . scalar(@out);
-                testv $opts, "./test_view -i reference=$ref -i required_fields=$rf $how > $out";
+                testv $opts, "$cmd > $out";
                 push(@out, $out);
             }
             testv $opts, "cmp $out[0] $out[1]";
