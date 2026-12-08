@@ -83,6 +83,7 @@ BUILT_TEST_PROGRAMS = \
 	test/sam \
 	test/test_alloc \
 	test/test_bgzf \
+	test/test_sam_close_result_failure \
 	test/test_expr \
 	test/test_faidx \
 	test/test_kfunc \
@@ -711,6 +712,7 @@ check test: all $(HTSCODECS_TEST_TARGETS)
 	  HTS_PATH=. test/with-shlib.sh test/plugins-dlhts -l ./libhts.$(SHLIB_FLAVOUR); \
 	fi
 	test/test_bgzf test/bgziptest.txt
+	test/test_sam_close_result_failure "$${TMPDIR:-.}/sam-close-result-$$$$"
 	test/test-parse-reg -t test/colons.bam
 	cd test/faidx && bash ./test-faidx.sh faidx.tst
 	cd test/sam_filter && bash ./filter.sh filter.tst
@@ -797,6 +799,17 @@ test/test_alloc: test/test_alloc.o
 
 test/test_bgzf: test/test_bgzf.o libhts.a
 	$(CC) $(LDFLAGS) -o $@ test/test_bgzf.o libhts.a $(LIBS) -lpthread
+
+test/thread_pool_sam_fault.o: thread_pool.c config.h $(thread_pool_internal_h) $(htslib_hts_alloc_h) $(htslib_hts_log_h) $(hts_internal_h)
+	$(CC) $(CFLAGS) $(TARGET_CFLAGS) $(ALL_CPPFLAGS) -Dmalloc=sam_close_test_malloc -Dfree=sam_close_test_free -c -o $@ $<
+
+test/sam_close_fault_sam.o: sam.c config.h $(fuzz_settings_h) $(htslib_hts_defs_h) $(htslib_sam_h) $(htslib_bgzf_h) $(cram_h) $(hts_internal_h) $(sam_internal_h) $(htslib_hfile_h) $(htslib_hts_alloc_h) $(htslib_hts_endian_h) $(htslib_hts_expr_h) $(header_h) $(bgzf_internal_h) $(htslib_khash_h) $(htslib_kseq_h) $(htslib_kstring_h)
+	$(CC) $(CFLAGS) $(TARGET_CFLAGS) $(ALL_CPPFLAGS) -Dcalloc=sam_close_test_calloc -c -o $@ $<
+
+test/test_sam_close_result_failure: test/test_sam_close_result_failure.o test/thread_pool_sam_fault.o test/sam_close_fault_sam.o libhts.a
+	$(CC) $(LDFLAGS) -o $@ test/test_sam_close_result_failure.o test/thread_pool_sam_fault.o test/sam_close_fault_sam.o libhts.a $(LIBS) -lpthread
+
+test/test_sam_close_result_failure.o: test/test_sam_close_result_failure.c config.h $(htslib_kstring_h) $(htslib_sam_h) $(thread_pool_internal_h)
 
 test/test_expr: test/test_expr.o libhts.a
 	$(CC) $(LDFLAGS) -o $@ test/test_expr.o libhts.a $(LIBS) -lpthread
