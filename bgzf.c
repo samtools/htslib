@@ -227,11 +227,12 @@ int bgzf_idx_push(BGZF *fp, hts_idx_t *hidx, int tid, hts_pos_t beg, hts_pos_t e
 }
 
 static int bgzf_idx_flush(BGZF *fp,
-                          size_t block_uncomp_len, size_t block_comp_len) {
+                          size_t block_uncomp_len, size_t block_comp_len,
+                          int advance_block) {
     mtaux_t *mt = fp->mt;
 
     if (!mt->idx_cache.e) {
-        mt->block_written++;
+        if (advance_block) mt->block_written++;
         return 0;
     }
 
@@ -284,7 +285,7 @@ static int bgzf_idx_flush(BGZF *fp,
 
     memmove(&e[0], &e[i], (mt->idx_cache.nentries - i) * sizeof(*e));
     mt->idx_cache.nentries -= i;
-    mt->block_written++;
+    if (advance_block) mt->block_written++;
 
     pthread_mutex_unlock(&mt->idx_m);
     return 0;
@@ -1460,7 +1461,7 @@ static void *bgzf_mt_writer(void *vp) {
         }
 
         // Flush any cached hts_idx_push calls
-        if (bgzf_idx_flush(fp, j->uncomp_len, j->comp_len) < 0)
+        if (bgzf_idx_flush(fp, j->uncomp_len, j->comp_len, 1) < 0)
             goto err;
 
         if (hwrite(fp->fp, j->comp_data, j->comp_len) != j->comp_len)
@@ -2002,6 +2003,8 @@ int bgzf_flush(BGZF *fp)
         int ret = 0;
         if (fp->block_offset) ret = mt_queue(fp);
         if (!ret) ret = mt_flush_queue(fp);
+        // Resolve entries at the drained block boundary without advancing it.
+        if (!ret) ret = bgzf_idx_flush(fp, 0, 0, 0);
 
         // We maintain mt->block_address when threading as the
         // main code can call bgzf_tell without any locks.
