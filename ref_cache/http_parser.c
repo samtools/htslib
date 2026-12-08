@@ -179,7 +179,9 @@ static char * parser_get_line(Http_Parser *parser, size_t *len) {
     }
 
     lpos = 0;
-    if (parser->pos <= parser->out) {
+    if (parser->pos < parser->out) {
+        /* Line wraps round the end of the buffer.  Note pos == out means an
+           empty line, which has no data to copy. */
         memcpy(&line[lpos], parser->buffer + parser->out, BUF_SZ - parser->out);
         lpos += BUF_SZ - parser->out;
         parser->out = 0;
@@ -251,6 +253,16 @@ static void read_request_line(const Options *opts, Http_Parser *parser) {
         line = parser_get_line(parser, &len);
     } while (line != NULL && len == 0);
     if (line == NULL) return;
+
+    /* Clear anything left over from a previous request on this connection */
+    free(parser->uri);
+    parser->uri = NULL;
+    parser->flags = 0;
+    parser->trans_enc = TE_IDENT;
+    parser->content_length = 0;
+    parser->bytes = 0;
+    parser->range_from = 0;
+    parser->range_to = 0;
 
     if (opts->verbosity > 2) fprintf(stderr, "RECV'D: %s\n", line);
 

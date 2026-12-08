@@ -236,6 +236,7 @@ dnl PKG_PROG_PKG_CONFIG macro, but we want to use it to check
 dnl for pkg-config...
 m4_ifdef([PKG_PROG_PKG_CONFIG], [PKG_PROG_PKG_CONFIG], [PKG_CONFIG=""])
 
+EXTRA_LIBHTS_OBJS=
 need_crypto=no
 pc_requires=
 static_LDFLAGS=$LDFLAGS
@@ -568,6 +569,7 @@ are not currently on them.
 Either configure with --without-libdeflate or resolve this error to build
 HTSlib.])])])])
 
+LIBCURL_LIBS=
 libcurl=disabled
 if test "$enable_libcurl" != no; then
   libcurl_devel=ok
@@ -579,6 +581,7 @@ if test "$enable_libcurl" != no; then
 
   if test "$libcurl_devel" = ok; then
     AC_DEFINE([HAVE_LIBCURL], 1, [Define if libcurl file access is enabled.])
+    LIBCURL_LIBS=-lcurl
     libcurl=enabled
   elif test "$enable_libcurl" = check; then
     AC_MSG_WARN([libcurl not enabled: $libcurl_devel])
@@ -959,7 +962,9 @@ AS_IF([test "x$hts_late_cflags" != x],[CFLAGS="$CFLAGS $hts_late_cflags"])
 
 AC_SUBST([s3])
 AC_SUBST([CRYPTO_LIBS])
+AC_SUBST([LIBCURL_LIBS])
 
+AC_SUBST([EXTRA_LIBHTS_OBJS])
 AC_SUBST([pc_requires])
 AC_SUBST([private_LIBS])
 AC_SUBST([static_LDFLAGS])

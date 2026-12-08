@@ -402,6 +402,8 @@ sub ce_fa_to_md5_cache {
                  CHROMOSOME_X     => '6f9368fd2192c89c613718399d2d31fc',
                  CHROMOSOME_MtDNA => 'cd05857ece6411f40257a565ccfe15bb');
 
+    my @m5_list;
+
     my $m5_dir = "$$opts{tmp}/md5";
     if (!-d $m5_dir) {
         mkdir($m5_dir) || die "Couldn't make directory $m5_dir\n";
@@ -421,6 +423,7 @@ sub ce_fa_to_md5_cache {
             if (!exists($csums{$name})) {
                 die "Unexpected fasta entry : $name\n";
             }
+            push(@m5_list, $csums{$name});
             @p = $csums{$name} =~ /^(..)(..)(.*)/;
             foreach my $subdir ("$m5_dir/$p[0]", "$m5_dir/$p[0]/$p[1]") {
                 if (! -e "$subdir") {
@@ -442,6 +445,7 @@ sub ce_fa_to_md5_cache {
     }
     close($fa) || die "Error reading $$opts{path}/ce.fa : $!\n";
     $$opts{m5_dir} = $m5_dir;
+    $$opts{m5_list} = \@m5_list;
 }
 
 
@@ -1628,6 +1632,87 @@ sub ref_cache_running {
     return 1;
 }
 
+# Check that state from one request (Range, Content-Length) is not
+# carried over to the next request on a keep-alive connection.
+sub ref_cache_keep_alive {
+    my ($port, $md5) = @_;
+    my $sock = IO::Socket::INET->new(Proto => 'tcp', PeerHost => 'localhost',
+                                     PeerPort => $port)
+        || die "Couldn't connect to ref-cache on port $port: $!\n";
+    my $resp = '';
+    eval {
+        local $SIG{ALRM} = sub { die "Timed out\n" };
+        alarm(10);
+        $sock->send("GET /$md5 HTTP/1.1\r\nRange: bytes=0-3\r\n\r\n"
+                    . "GET /$md5 HTTP/1.1\r\nContent-Length: 4\r\n\r\nxxxx"
+                    . "GET /hello HTTP/1.1\r\n\r\n"
+                    . "GET /hello HTTP/1.1\r\nConnection: close\r\n\r\n");
+        my $buffer;
+        while (defined($sock->recv($buffer, 65536)) && length($buffer)) {
+            $resp .= $buffer;
+        }
+        alarm(0);
+    };
+    alarm(0);
+    $sock->close();
+    die $@ if ($@ && $@ ne "Timed out\n");
+    my $got = join(' ', $resp =~ m{HTTP/1\.[01] (\d{3}) }g);
+    my $expected = '206 200 200 200';
+    die "ref-cache keep-alive: expected status '$expected', got '$got'\n"
+        if ($got ne $expected);
+}
+
+# Check that a blank line ending in a bare LF (i.e. with no preceding CR) is
+# recognised as the end of the headers.  Also sends long headers so the
+# request lines wrap around the end of the parser's input buffer.
+sub ref_cache_line_ends {
+    my ($port) = @_;
+    my $sock = IO::Socket::INET->new(Proto => 'tcp', PeerHost => 'localhost',
+                                     PeerPort => $port)
+        || die "Couldn't connect to ref-cache on port $port: $!\n";
+    my $resp = '';
+
+    # Size for maximum permitted header length (must match up with BUF_SZ
+    # in ref_cache/http_parser.c)
+    my $max_pad = 0x400 - length("X-Pad: \r\n");
+    eval {
+        local $SIG{ALRM} = sub { die "Timed out\n" };
+        alarm(10);
+        # Missing CR
+        $sock->send("GET /hello HTTP/1.1\r\nHost: localhost\r\n\n");
+        select(undef, undef, undef, 0.1);
+
+        # Header wrap-around, everything sent at once.
+        $sock->send("GET /hello HTTP/1.1\r\nX-Pad: " . ('A' x $max_pad)
+                    . "\r\n\r\n");
+        select(undef, undef, undef, 0.1);
+
+        # Header wrap-around, big header sent on its own, exercising a
+        # slightly different parser state to the one above.
+        $sock->send("GET /hello HTTP/1.1\r\n");
+        $sock->send("X-Pad: " . ('B' x $max_pad)
+                    . "\r\n\r\n");
+        select(undef, undef, undef, 0.1);
+
+        # Overflowing header, should be rejected and lead to connection close.
+        $sock->send("GET /hello HTTP/1.1\r\n");
+        $sock->send("X-Pad: " . ('C' x ($max_pad + 1))
+                    . "\r\n\r\n");
+        my $buffer;
+        while (defined($sock->recv($buffer, 65536)) && length($buffer)) {
+            $resp .= $buffer;
+        }
+        alarm(0);
+    };
+    alarm(0);
+    $sock->close();
+    die $@ if ($@ && $@ ne "Timed out\n");
+    my $got = join(' ', $resp =~ m{HTTP/1\.[01] (\d{3}) }g);
+    my $expected = '200 200 200 413';
+    die "ref-cache line endings: expected status '$expected', got '$got'\n"
+        if ($got ne $expected);
+}
+
 sub test_ref_cache {
     my ($opts) = @_;
 
@@ -1642,6 +1727,7 @@ sub test_ref_cache {
     my $count = 0;
     my $m5_dir  = $$opts{m5_dir};
     my $m5_dir2;
+    my $m5_list;
     my $pid1;
     my $pid2;
     my $ports;
@@ -1654,7 +1740,7 @@ sub test_ref_cache {
         mkdir($m5_dir2)
             || die "Couldn't make directory $m5_dir2 $!\n";
 
-        if ($m5_dir || !-d $m5_dir) {
+        if (!$m5_dir || !-d $m5_dir) {
             ce_fa_to_md5_cache($opts);
             $m5_dir  = $$opts{m5_dir};
         }
@@ -1664,7 +1750,7 @@ sub test_ref_cache {
             die "Couldn't get two free ports\n";
         }
 
-        my $pid1 = fork();
+        $pid1 = fork();
         if (!defined($pid1)) {
             die "Couldn't fork: $!";
         }
@@ -1673,7 +1759,7 @@ sub test_ref_cache {
             exec($$opts{ref_cache}, '-d', $m5_dir, '-U', '-p', $ports->[0])
                 || die "Couldn't exec $$opts{ref_cache} $!\n";
         }
-        my $pid2 = fork();
+        $pid2 = fork();
         if (!defined($pid2)) {
             die "Couldn't fork: $!";
         }
@@ -1692,6 +1778,9 @@ sub test_ref_cache {
         do {
             select(undef, undef, undef, 0.1);
         } while (!ref_cache_running($pid2, $ports->[1]) && ++$wcount < 100);
+
+        ref_cache_keep_alive($ports->[0], $$opts{m5_list}->[0]);
+        ref_cache_line_ends($ports->[0]);
 
         my $sam = "ref_cache/ce_m5.sam";
         # Convert SAM to CRAM, getting refs from file
