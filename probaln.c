@@ -51,12 +51,13 @@ static float g_qual2prob[256];
 /* Round a phred-scaled score to int.  log() below returns -inf when a
    probability has underflowed to zero, and 0/0 gives NaN, either of which
    makes the score +inf or NaN.  Converting those to int is undefined, so
-   report the largest score instead.  log() of a finite positive argument
-   cannot make the score large and negative, so only the upper end needs
-   clamping. */
+   report INT_MIN, which is the documented failure value for
+   probaln_glocal() and also what the conversion happens to produce on the
+   compilers we use.  log() of a finite positive argument cannot make the
+   score large and negative, so only the upper end needs checking. */
 static inline int phred_to_int(double phred)
 {
-    return phred < INT_MAX ? (int) phred : INT_MAX;
+    return phred < INT_MAX ? (int) phred : INT_MIN;
 }
 
 /*
