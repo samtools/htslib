@@ -2121,6 +2121,56 @@ cram_metrics *cram_new_metrics(void) {
     return m;
 }
 
+static void cram_free_lanes(cram_fd *fd) {
+    int i, l;
+
+    for (l = 0; l < fd->nlanes; l++) {
+        cram_metric_lane *lane = &fd->lanes[l];
+
+        for (i = 0; i < DS_END; i++)
+            free(lane->m[i]);
+
+        if (lane->tags_used) {
+            khint_t k;
+
+            for (k = kh_begin(lane->tags_used); k != kh_end(lane->tags_used); k++) {
+                if (kh_exist(lane->tags_used, k))
+                    free(kh_val(lane->tags_used, k));
+            }
+
+            kh_destroy(m_metrics, lane->tags_used);
+        }
+    }
+    free(fd->lanes);
+    fd->lanes = NULL;
+    fd->nlanes = 0;
+}
+
+/*
+ * Replaces the metrics lanes of fd with n fresh ones.
+ * Returns 0 on success, -1 on failure.
+ */
+static int cram_set_lanes(cram_fd *fd, int n) {
+    int i, l;
+
+    cram_free_lanes(fd);
+    if (!(fd->lanes = calloc(n, sizeof(*fd->lanes))))
+        return -1;
+    fd->nlanes = n;
+
+    for (l = 0; l < n; l++) {
+        cram_metric_lane *lane = &fd->lanes[l];
+        lane->seq_last = -1;
+        for (i = 0; i < DS_END; i++)
+            if (!(lane->m[i] = cram_new_metrics()))
+                return -1;
+        if (!(lane->tags_used = kh_init(m_metrics)))
+            return -1;
+    }
+
+    return 0;
+}
+
 char *cram_block_method2str(enum cram_block_method_int m) {
     switch(m) {
     case RAW:         return "RAW";
@@ -3897,6 +3947,10 @@ int cram_write_container(cram_fd *fd, cram_container *c) {
 static int cram_flush_container2(cram_fd *fd, cram_container *c) {
     int i, j;
 
+    // Encoding is done, so the next container in this lane may use it
+    if (c->lane)
+        c->lane->busy = 0;
+
     if (c->curr_slice > 0 && !c->slices)
         return -1;
 
@@ -4043,33 +4097,31 @@ static int cram_flush_result(cram_fd *fd) {
     return ret;
 }
 
-// Note: called while metrics_lock is held.
-// Will be left in this state too, but may temporarily unlock.
-void reset_metrics(cram_fd *fd) {
+/*
+ * Returns the metrics lane for container number seq, once the container
+ * before it in that lane (seq - nlanes) has been encoded.  Results are
+ * written in order meanwhile.  Returns NULL on error.
+ */
+cram_metric_lane *cram_lane_wait(cram_fd *fd, int64_t seq) {
+    cram_metric_lane *lane = &fd->lanes[seq % fd->nlanes];
+    while (lane->busy) {
+        // Still busy with nothing left in flight: its container failed
+        if (!fd->pool || cram_flush_result(fd) != 0)
+            return NULL;
+        if (!lane->busy)
+            break;
+        if (hts_tpool_process_empty(fd->rqueue))
+            return NULL;
+        hts_usleep(1000);
+    }
+    return lane;
+}
+
+static void reset_metrics(cram_metric_lane *lane) {
     int i;
 
-    if (fd->pool) {
-        // If multi-threaded we have multiple blocks being
-        // compressed already and several on the to-do list
-        // (fd->rqueue->pending).  It's tricky to reset the
-        // metrics exactly the correct point, so instead we
-        // just flush the pool, reset, and then continue again.
-
-        // Don't bother starting a new trial before then though.
-        for (i = 0; i < DS_END; i++) {
-            cram_metrics *m = fd->m[i];
-            if (!m)
-                continue;
-            m->next_trial = 999;
-        }
-
-        pthread_mutex_unlock(&fd->metrics_lock);
-        hts_tpool_process_flush(fd->rqueue);
-        pthread_mutex_lock(&fd->metrics_lock);
-    }
-
     for (i = 0; i < DS_END; i++) {
-        cram_metrics *m = fd->m[i];
+        cram_metrics *m = lane->m[i];
         if (!m)
             continue;
 
@@ -4089,25 +4141,32 @@ int cram_flush_container_mt(cram_fd *fd, cram_container *c) {
     // methods may need to change due to very different statistical
     // properties; particularly BA if minhash sorted.
     //
-    // However with threading we'll have several in-flight blocks
-    // arriving out of order.
-    //
-    // So we do one trial reset of NThreads to last for NThreads
-    // duration to get us over this transition period, followed
-    // by another retrial of the usual ntrials & trial span.
+    // With threading, each metrics lane is reset when it is next
+    // taken by a container at or after this point.
     pthread_mutex_lock(&fd->metrics_lock);
     if (c->n_mapped < 0.3*c->curr_rec &&
         fd->last_mapped > 0.7*c->max_rec) {
-        reset_metrics(fd);
+        fd->reset_seq = fd->ctr_seq;
     }
     fd->last_mapped = c->n_mapped * (c->max_rec+1)/(c->curr_rec+1) ;
     pthread_mutex_unlock(&fd->metrics_lock);
 
+    c->seq = fd->ctr_seq;
+    if (!(c->lane = cram_lane_wait(fd, c->seq)))
+        return -1;
+    if (c->lane->seq_last < fd->reset_seq)
+        reset_metrics(c->lane);
+    c->lane->busy = 1;
+    c->lane->seq_last = c->seq;
+    fd->ctr_seq++;
+
     if (!fd->pool)
         return cram_flush_container(fd, c);
 
-    if (!(j = malloc(sizeof(*j))))
+    if (!(j = malloc(sizeof(*j)))) {
+        c->lane->busy = 0;
         return -1;
+    }
     j->fd = fd;
     j->c = c;
 
@@ -4124,6 +4183,7 @@ int cram_flush_container_mt(cram_fd *fd, cram_container *c) {
                 pending = 1; // Try again later
             } else {
                 free(j); // Not dispatched
+                c->lane->busy = 0;
             }
         }
         if (cram_flush_result(fd) != 0)
@@ -5218,7 +5278,7 @@ cram_fd *cram_dopen(hFILE *fp, const char *filename, const char *mode) {
     fd->shared_ref = 0;
     fd->store_md = 0;
     fd->store_nm = 0;
-    fd->last_RI_count = 0;
+    fd->reset_seq = -1;
 
     fd->index       = NULL;
     fd->own_pool    = 0;
@@ -5233,13 +5293,7 @@ cram_fd *cram_dopen(hFILE *fp, const char *filename, const char *mode) {
     pthread_mutex_init(&fd->range_lock, NULL);
     pthread_mutex_init(&fd->bam_list_lock, NULL);
 
-    for (i = 0; i < DS_END; i++) {
-        fd->m[i] = cram_new_metrics();
-        if (!fd->m[i])
-            goto err;
-    }
-
-    if (!(fd->tags_used = kh_init(m_metrics)))
+    if (cram_set_lanes(fd, 1) < 0)
         goto err;
 
     fd->range.refid = -2; // no ref.
@@ -5387,7 +5441,7 @@ int cram_write_eof_block(cram_fd *fd) {
  */
 int cram_close(cram_fd *fd) {
     bam_list *bl, *next;
-    int i, ret = 0;
+    int ret = 0;
 
     if (!fd)
         return -1;
@@ -5456,20 +5510,7 @@ int cram_close(cram_fd *fd) {
     if (fd->ref_free)
         free(fd->ref_free);
 
-    for (i = 0; i < DS_END; i++)
-        if (fd->m[i])
-            free(fd->m[i]);
-
-    if (fd->tags_used) {
-        khint_t k;
-
-        for (k = kh_begin(fd->tags_used); k != kh_end(fd->tags_used); k++) {
-            if (kh_exist(fd->tags_used, k))
-                free(kh_val(fd->tags_used, k));
-        }
-
-        kh_destroy(m_metrics, fd->tags_used);
-    }
+    cram_free_lanes(fd);
 
     if (fd->index)
         cram_index_free(fd);
@@ -5714,6 +5755,9 @@ int cram_set_voption(cram_fd *fd, enum hts_fmt_option opt, va_list args) {
                 return -1;
 
             fd->rqueue = hts_tpool_process_init(fd->pool, nthreads*2, 0);
+            // One lane per queue slot, so the lanes never stall the queue
+            if (fd->ctr_seq == 0 && cram_set_lanes(fd, nthreads*2) < 0)
+                return -1;
             fd->shared_ref = 1;
             fd->own_pool = 1;
         }
@@ -5726,9 +5770,10 @@ int cram_set_voption(cram_fd *fd, enum hts_fmt_option opt, va_list args) {
             return -2;  //already exists!
         fd->pool = p ? p->pool : NULL;
         if (fd->pool) {
-            fd->rqueue = hts_tpool_process_init(fd->pool,
-                                                p->qsize ? p->qsize : hts_tpool_size(fd->pool)*1.3+1,
-                                                0);
+            int qsize = p->qsize ? p->qsize : hts_tpool_size(fd->pool)*1.3+1;
+            fd->rqueue = hts_tpool_process_init(fd->pool, qsize, 0);
+            if (fd->ctr_seq == 0 && cram_set_lanes(fd, qsize) < 0)
+                return -1;
         }
         fd->shared_ref = 1; // Needed to avoid clobbering ref between threads
         fd->own_pool = 0;

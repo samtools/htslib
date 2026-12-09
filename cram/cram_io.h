@@ -457,6 +457,15 @@ int cram_write_container(cram_fd *fd, cram_container *h);
 int cram_flush_container(cram_fd *fd, cram_container *c);
 int cram_flush_container_mt(cram_fd *fd, cram_container *c);
 
+/*! Returns the metrics lane for container number seq, waiting for the
+ * previous container in that lane to finish encoding.
+ *
+ * @return
+ * Returns the lane on success;
+ *         NULL on failure
+ */
+cram_metric_lane *cram_lane_wait(cram_fd *fd, int64_t seq);
+
 
 /**@}*/
 /**@{ ----------------------------------------------------------------------

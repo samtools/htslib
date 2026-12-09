@@ -846,57 +846,57 @@ static int cram_compress_slice(cram_fd *fd, cram_container *c, cram_slice *s) {
     pthread_mutex_lock(&fd->metrics_lock);
     for (i = 0; i < DS_END; i++)
         if (c->stats[i] && c->stats[i]->nvals > 16)
-            fd->m[i]->unpackable = 1;
+            c->lane->m[i]->unpackable = 1;
     pthread_mutex_unlock(&fd->metrics_lock);
 
     /* Specific compression methods for certain block types */
-    if (cram_compress_block2(fd, s, s->block[DS_IN], fd->m[DS_IN], //IN (seq)
+    if (cram_compress_block2(fd, s, s->block[DS_IN], c->lane->m[DS_IN], //IN (seq)
                              method, level))
         return -1;
 
     if (fd->level == 0) {
         /* Do nothing */
     } else if (fd->level == 1) {
-        if (cram_compress_block2(fd, s, s->block[DS_QS], fd->m[DS_QS],
+        if (cram_compress_block2(fd, s, s->block[DS_QS], c->lane->m[DS_QS],
                                  qmethodF, 1))
             return -1;
         for (i = DS_aux; i <= DS_aux_oz; i++) {
             if (s->block[i])
-                if (cram_compress_block2(fd, s, s->block[i], fd->m[i],
+                if (cram_compress_block2(fd, s, s->block[i], c->lane->m[i],
                                          method, 1))
                     return -1;
         }
     } else if (fd->level < 3) {
-        if (cram_compress_block2(fd, s, s->block[DS_QS], fd->m[DS_QS],
+        if (cram_compress_block2(fd, s, s->block[DS_QS], c->lane->m[DS_QS],
                                  qmethod, 1))
             return -1;
-        if (cram_compress_block2(fd, s, s->block[DS_BA], fd->m[DS_BA],
+        if (cram_compress_block2(fd, s, s->block[DS_BA], c->lane->m[DS_BA],
                                  method, 1))
             return -1;
         if (s->block[DS_BB])
-            if (cram_compress_block2(fd, s, s->block[DS_BB], fd->m[DS_BB],
+            if (cram_compress_block2(fd, s, s->block[DS_BB], c->lane->m[DS_BB],
                                      method, 1))
                 return -1;
         for (i = DS_aux; i <= DS_aux_oz; i++) {
             if (s->block[i])
-                if (cram_compress_block2(fd, s, s->block[i], fd->m[i],
+                if (cram_compress_block2(fd, s, s->block[i], c->lane->m[i],
                                          method, level))
                     return -1;
         }
     } else {
-        if (cram_compress_block2(fd, s, s->block[DS_QS], fd->m[DS_QS],
+        if (cram_compress_block2(fd, s, s->block[DS_QS], c->lane->m[DS_QS],
                                  qmethod, level))
             return -1;
-        if (cram_compress_block2(fd, s, s->block[DS_BA], fd->m[DS_BA],
+        if (cram_compress_block2(fd, s, s->block[DS_BA], c->lane->m[DS_BA],
                                  method, level))
             return -1;
         if (s->block[DS_BB])
-            if (cram_compress_block2(fd, s, s->block[DS_BB], fd->m[DS_BB],
+            if (cram_compress_block2(fd, s, s->block[DS_BB], c->lane->m[DS_BB],
                                      method, level))
                 return -1;
         for (i = DS_aux; i <= DS_aux_oz; i++) {
             if (s->block[i])
-                if (cram_compress_block2(fd, s, s->block[i], fd->m[i],
+                if (cram_compress_block2(fd, s, s->block[i], c->lane->m[i],
                                          method, level))
                     return -1;
         }
@@ -906,13 +906,13 @@ static int cram_compress_slice(cram_fd *fd, cram_container *c, cram_slice *s) {
     int method_rn = method & ~(method_rans | method_ranspr | 1<<GZIP_RLE);
     if (fd->version >= (3<<8)+1 && fd->use_tok)
         method_rn |= fd->use_arith ? (1<<TOKA) : (1<<TOK3);
-    if (cram_compress_block2(fd, s, s->block[DS_RN], fd->m[DS_RN],
+    if (cram_compress_block2(fd, s, s->block[DS_RN], c->lane->m[DS_RN],
                              method_rn, level))
         return -1;
 
     // NS shows strong local correlation as rearrangements are localised
     if (s->block[DS_NS] && s->block[DS_NS] != s->block[0])
-        if (cram_compress_block2(fd, s, s->block[DS_NS], fd->m[DS_NS],
+        if (cram_compress_block2(fd, s, s->block[DS_NS], c->lane->m[DS_NS],
                                  method, level))
             return -1;
 
@@ -947,7 +947,7 @@ static int cram_compress_slice(cram_fd *fd, cram_container *c, cram_slice *s) {
             if (s->block[i]->method != RAW)
                 continue;
 
-            if (cram_compress_block2(fd, s, s->block[i], fd->m[i],
+            if (cram_compress_block2(fd, s, s->block[i], c->lane->m[i],
                                     methodF, level))
                 return -1;
         }
@@ -2402,7 +2402,7 @@ int cram_encode_container(cram_fd *fd, cram_container *c) {
     cram_stats_encoding(fd, c->stats[DS_RI]);
     multi_ref = c->stats[DS_RI]->nvals > 1;
     pthread_mutex_lock(&fd->metrics_lock);
-    fd->last_RI_count = c->stats[DS_RI]->nvals;
+    c->lane->last_RI_count = c->stats[DS_RI]->nvals;
     pthread_mutex_unlock(&fd->metrics_lock);
 
 
@@ -2872,21 +2872,21 @@ static sam_hrec_rg_t *cram_encode_aux(cram_fd *fd, bam_seq_t *b,
 
             // Global tags_used for cram_metrics support
             pthread_mutex_lock(&fd->metrics_lock);
-            k_global = kh_put(m_metrics, fd->tags_used, key, &r);
+            k_global = kh_put(m_metrics, c->lane->tags_used, key, &r);
             if (-1 == r) {
                 pthread_mutex_unlock(&fd->metrics_lock);
                 goto err;
             }
             if (r >= 1) {
-                kh_val(fd->tags_used, k_global) = cram_new_metrics();
-                if (!kh_val(fd->tags_used, k_global)) {
-                    kh_del(m_metrics, fd->tags_used, k_global);
+                kh_val(c->lane->tags_used, k_global) = cram_new_metrics();
+                if (!kh_val(c->lane->tags_used, k_global)) {
+                    kh_del(m_metrics, c->lane->tags_used, k_global);
                     pthread_mutex_unlock(&fd->metrics_lock);
                     goto err;
                 }
             }
 
-            gm = kh_val(fd->tags_used, k_global);
+            gm = kh_val(c->lane->tags_used, k_global);
             pthread_mutex_unlock(&fd->metrics_lock);
 
             int i2[2] = {'\t',key};
@@ -4061,8 +4061,12 @@ int cram_put_bam_seq(cram_fd *fd, bam_seq_t *b) {
                 hts_log_info("Multi-ref enabled for next container");
             multi_seq = 1;
         } else if (fd->multi_seq == 1) {
+            // RI count of the container whose metrics lane this one follows
+            cram_metric_lane *lane = cram_lane_wait(fd, fd->ctr_seq);
+            if (!lane)
+                return -1;
             pthread_mutex_lock(&fd->metrics_lock);
-            if (fd->last_RI_count <= c->max_slice && fd->multi_seq_user != 1) {
+            if (lane->last_RI_count <= c->max_slice && fd->multi_seq_user != 1) {
                 multi_seq = 0;
                 hts_log_info("Multi-ref disabled for next container");
             }
