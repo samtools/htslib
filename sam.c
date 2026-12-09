@@ -1082,7 +1082,7 @@ int sam_index_build3(const char *fn, const char *fnidx, int min_shift, int nthre
     int ret = 0;
 
     if ((fp = hts_open(fn, "r")) == 0) return -2;
-    if (nthreads)
+    if (nthreads && fp->format.format != sam)
         hts_set_threads(fp, nthreads);
 
     switch (fp->format.format) {
@@ -1099,6 +1099,10 @@ int sam_index_build3(const char *fn, const char *fnidx, int min_shift, int nthre
             ret = -1;
             break;
         }
+        // Index offsets must follow the SAM parser one record at a time.
+        // BGZF decompression can still run in parallel.
+        if (nthreads > 0 && fp->format.format == sam)
+            bgzf_mt(fp->fp.bgzf, nthreads, 0);
         idx = sam_index(fp, min_shift);
         if (idx) {
             ret = hts_idx_save_as(idx, fn, fnidx, (min_shift > 0)? HTS_FMT_CSI : HTS_FMT_BAI);

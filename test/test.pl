@@ -1070,19 +1070,31 @@ sub test_index
 
     # SAM
     test_compare($opts,"$$opts{path}/test_view $nthreads -l 0 -z -m 14 -x $$opts{tmp}/index.sam.gz.csi $$opts{path}/index.sam > $$opts{tmp}/index.sam.gz", "$$opts{tmp}/index.sam.gz.csi", "$$opts{path}/index.sam.gz.csi", gz=>1);
-    unlink("$$opts{tmp}/index.bam.bai");
-    test_compare($opts,"$$opts{path}/test_index -c $$opts{tmp}/index.sam.gz", "$$opts{tmp}/index.sam.gz.csi", "$$opts{path}/index.sam.gz.csi", gz=>1);
+    unlink("$$opts{tmp}/index.sam.gz.csi");
+    test_compare($opts,"$$opts{path}/test_index $nthreads -c $$opts{tmp}/index.sam.gz", "$$opts{tmp}/index.sam.gz.csi", "$$opts{path}/index.sam.gz.csi", gz=>1);
     test_compare($opts,"$$opts{path}/test_view $nthreads -l 0 -z -m 0 -x $$opts{tmp}/index.sam.gz.bai $$opts{path}/index.sam > $$opts{tmp}/index.sam.gz", "$$opts{tmp}/index.sam.gz.bai", "$$opts{path}/index.sam.gz.bai");
     unlink("$$opts{tmp}/index.sam.gz.bai");
-    test_compare($opts,"$$opts{path}/test_index -b $$opts{tmp}/index.sam.gz", "$$opts{tmp}/index.sam.gz.bai", "$$opts{path}/index.sam.gz.bai");
+    test_compare($opts,"$$opts{path}/test_index $nthreads -b $$opts{tmp}/index.sam.gz", "$$opts{tmp}/index.sam.gz.bai", "$$opts{path}/index.sam.gz.bai");
 
     # SAM DOS LINE ENDINGS (\r\n)
     test_compare($opts,"$$opts{path}/test_view $nthreads -l 0 -z -m 14 -x $$opts{tmp}/index.sam.gz.csi $$opts{path}/index_dos.sam > $$opts{tmp}/index.sam.gz", "$$opts{tmp}/index.sam.gz.csi", "$$opts{path}/index.sam.gz.csi", gz=>1);
-    unlink("$$opts{tmp}/index.bam.bai");
-    test_compare($opts,"$$opts{path}/test_index -c $$opts{tmp}/index.sam.gz", "$$opts{tmp}/index.sam.gz.csi", "$$opts{path}/index.sam.gz.csi", gz=>1);
+    unlink("$$opts{tmp}/index.sam.gz.csi");
+    test_compare($opts,"$$opts{path}/test_index $nthreads -c $$opts{tmp}/index.sam.gz", "$$opts{tmp}/index.sam.gz.csi", "$$opts{path}/index.sam.gz.csi", gz=>1);
     test_compare($opts,"$$opts{path}/test_view $nthreads -l 0 -z -m 0 -x $$opts{tmp}/index.sam.gz.bai $$opts{path}/index_dos.sam > $$opts{tmp}/index.sam.gz", "$$opts{tmp}/index.sam.gz.bai", "$$opts{path}/index.sam.gz.bai");
     unlink("$$opts{tmp}/index.sam.gz.bai");
-    test_compare($opts,"$$opts{path}/test_index -b $$opts{tmp}/index.sam.gz", "$$opts{tmp}/index.sam.gz.bai", "$$opts{path}/index.sam.gz.bai");
+    test_compare($opts,"$$opts{path}/test_index $nthreads -b $$opts{tmp}/index.sam.gz", "$$opts{tmp}/index.sam.gz.bai", "$$opts{path}/index.sam.gz.bai");
+
+    # Index the original CRLF bytes, without reformatting the SAM records.
+    if ($nthreads) {
+        my $dos = "$$opts{tmp}/index_dos.sam.gz";
+        cmd("$$opts{bin}/bgzip -c $$opts{path}/index_dos.sam > $dos");
+        cmd("$$opts{path}/test_index -c $dos");
+        rename("$dos.csi", "$dos.csi.serial") or error("rename $dos.csi: $!");
+        test_compare($opts,"$$opts{path}/test_index $nthreads -c $dos", "$dos.csi.serial", "$dos.csi", gz=>1);
+        cmd("$$opts{path}/test_index -b $dos");
+        rename("$dos.bai", "$dos.bai.serial") or error("rename $dos.bai: $!");
+        test_compare($opts,"$$opts{path}/test_index $nthreads -b $dos", "$dos.bai.serial", "$dos.bai");
+    }
 
     # CRAM
     local $ENV{REF_PATH} = "$$opts{m5_dir}/\%2s/\%2s/\%s";
