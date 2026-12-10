@@ -5293,7 +5293,7 @@ cram_fd *cram_dopen(hFILE *fp, const char *filename, const char *mode) {
     pthread_mutex_init(&fd->range_lock, NULL);
     pthread_mutex_init(&fd->bam_list_lock, NULL);
 
-    if (cram_set_lanes(fd, 1) < 0)
+    if (cram_set_lanes(fd, CRAM_NLANES) < 0)
         goto err;
 
     fd->range.refid = -2; // no ref.
@@ -5755,9 +5755,6 @@ int cram_set_voption(cram_fd *fd, enum hts_fmt_option opt, va_list args) {
                 return -1;
 
             fd->rqueue = hts_tpool_process_init(fd->pool, nthreads*2, 0);
-            // One lane per queue slot, so the lanes never stall the queue
-            if (fd->ctr_seq == 0 && cram_set_lanes(fd, nthreads*2) < 0)
-                return -1;
             fd->shared_ref = 1;
             fd->own_pool = 1;
         }
@@ -5772,8 +5769,6 @@ int cram_set_voption(cram_fd *fd, enum hts_fmt_option opt, va_list args) {
         if (fd->pool) {
             int qsize = p->qsize ? p->qsize : hts_tpool_size(fd->pool)*1.3+1;
             fd->rqueue = hts_tpool_process_init(fd->pool, qsize, 0);
-            if (fd->ctr_seq == 0 && cram_set_lanes(fd, qsize) < 0)
-                return -1;
         }
         fd->shared_ref = 1; // Needed to avoid clobbering ref between threads
         fd->own_pool = 0;

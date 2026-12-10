@@ -298,6 +298,10 @@ KHASH_MAP_INIT_INT(m_metrics, cram_metrics*)
  * uses lane N % nlanes and waits for container N-nlanes to finish with it,
  * so the methods chosen depend only on the input and not on thread timing.
  */
+// Fixed, whatever the thread count, so output bytes do not depend on -@ N.
+// It also caps the containers encoded at once, so it must not be too small.
+#define CRAM_NLANES 16
+
 typedef struct cram_metric_lane {
     cram_metrics *m[DS_END];
     khash_t(m_metrics) *tags_used; // cram_metrics[], per tag types in use.
