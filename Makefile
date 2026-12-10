@@ -83,6 +83,7 @@ BUILT_TEST_PROGRAMS = \
 	test/sam \
 	test/test_alloc \
 	test/test_bgzf \
+	test/test_bgzf_reader_failure \
 	test/test_expr \
 	test/test_faidx \
 	test/test_kfunc \
@@ -711,6 +712,10 @@ check test: all $(HTSCODECS_TEST_TARGETS)
 	  HTS_PATH=. test/with-shlib.sh test/plugins-dlhts -l ./libhts.$(SHLIB_FLAVOUR); \
 	fi
 	test/test_bgzf test/bgziptest.txt
+	@set -e; testdir=$$(mktemp -d "$${TMPDIR:-.}/test_bgzf_reader_failure.XXXXXX"); \
+	  trap 'rm -rf -- "$$testdir"' 0; \
+	  trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM; \
+	  test/test_bgzf_reader_failure "$$testdir/input.bgz"
 	test/test-parse-reg -t test/colons.bam
 	cd test/faidx && bash ./test-faidx.sh faidx.tst
 	cd test/sam_filter && bash ./filter.sh filter.tst
@@ -797,6 +802,12 @@ test/test_alloc: test/test_alloc.o
 
 test/test_bgzf: test/test_bgzf.o libhts.a
 	$(CC) $(LDFLAGS) -o $@ test/test_bgzf.o libhts.a $(LIBS) -lpthread
+
+test/bgzf_reader_fault.o: bgzf.c config.h $(htslib_hts_h) $(htslib_bgzf_h) $(htslib_hfile_h) $(htslib_thread_pool_h) $(htslib_hts_alloc_h) $(htslib_hts_endian_h) cram/pooled_alloc.h $(hts_internal_h) $(bgzf_internal_h) $(htslib_khash_h)
+	$(CC) $(CFLAGS) $(TARGET_CFLAGS) $(ALL_CPPFLAGS) -Dpool_alloc=bgzf_reader_test_pool_alloc -Dhts_tpool_dispatch3=bgzf_reader_test_dispatch3 -Dhts_tpool_next_result_wait=bgzf_reader_test_next_result_wait -Dhts_tpool_wake_dispatch=bgzf_reader_test_wake_dispatch -Dhts_tpool_process_destroy=bgzf_reader_test_process_destroy -c -o $@ $<
+
+test/test_bgzf_reader_failure: test/test_bgzf_reader_failure.o test/bgzf_reader_fault.o libhts.a
+	$(CC) $(LDFLAGS) -o $@ test/test_bgzf_reader_failure.o test/bgzf_reader_fault.o libhts.a $(LIBS) -lpthread
 
 test/test_expr: test/test_expr.o libhts.a
 	$(CC) $(LDFLAGS) -o $@ test/test_expr.o libhts.a $(LIBS) -lpthread
@@ -930,6 +941,7 @@ test/plugins-dlhts.o: test/plugins-dlhts.c config.h
 test/sam.o: test/sam.c config.h $(htslib_hts_defs_h) $(htslib_sam_h) $(htslib_faidx_h) $(htslib_khash_h) $(htslib_hts_log_h)
 test/test_alloc.o: test/test_alloc.c config.h $(htslib_hts_alloc_h)
 test/test_bgzf.o: test/test_bgzf.c config.h $(htslib_bgzf_h) $(htslib_hfile_h) $(htslib_hts_log_h) $(hfile_internal_h)
+test/test_bgzf_reader_failure.o: test/test_bgzf_reader_failure.c config.h $(htslib_bgzf_h) $(htslib_kstring_h) $(htslib_sam_h) $(htslib_tbx_h) $(htslib_thread_pool_h) $(htslib_vcf_h) cram/pooled_alloc.h
 test/test_expr.o: test/test_expr.c config.h $(htslib_hts_expr_h)
 test/test_kfunc.o: test/test_kfunc.c config.h $(htslib_kfunc_h)
 test/test_khash.o: test/test_khash.c config.h $(htslib_hts_alloc_h) $(htslib_khash_h) $(htslib_kroundup_h)

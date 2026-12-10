@@ -292,7 +292,7 @@ static int bgzf_idx_flush(BGZF *fp,
 
 void bgzf_index_destroy(BGZF *fp);
 static int bgzf_index_add_block(BGZF *fp);
-static int mt_destroy(mtaux_t *mt);
+static int mt_destroy(mtaux_t *mt, int is_write);
 
 static int bgzf_index_grow(bgzidx_t *idx)
 {
@@ -1018,6 +1018,8 @@ static off_t bgzf_htell(BGZF *fp) {
     }
 }
 
+static void job_cleanup(void *arg);
+
 static int bgzf_read_block_core(BGZF *fp)
 {
     hts_tpool_result *r;
@@ -1035,20 +1037,13 @@ static int bgzf_read_block_core(BGZF *fp)
         bgzf_job *j = r ? (bgzf_job *)hts_tpool_result_data(r) : NULL;
 
         if (!j || j->errcode == BGZF_ERR_MT) {
-            if (!fp->mt->free_block) {
-                fp->uncompressed_block = hts_malloc_p(2, BGZF_MAX_BLOCK_SIZE);
-                if (fp->uncompressed_block == NULL) return -1;
-                fp->compressed_block = (char *)fp->uncompressed_block + BGZF_MAX_BLOCK_SIZE;
-            } // else it's already allocated with malloc, maybe even in-use.
-            if (mt_destroy(fp->mt) < 0) {
-                fp->errcode = BGZF_ERR_IO;
-            }
-            fp->mt = NULL;
+            // After a lost job the read-ahead position can skip queued data.
+            // A gzip handoff would also lose BGZF virtual offsets.
+            fp->errcode |= BGZF_ERR_IO;
+            errno = EIO;
+            if (j) job_cleanup(j);
             hts_tpool_delete_result(r, 0);
-            if (fp->errcode) {
-                return -1;
-            }
-            goto single_threaded;
+            return -1;
         }
 
         if (j->errcode) {
@@ -1116,7 +1111,6 @@ static int bgzf_read_block_core(BGZF *fp)
     uint8_t header[BLOCK_HEADER_LENGTH], *compressed_block;
     int count, size, block_length, remaining;
 
- single_threaded:
     size = 0;
 
     int64_t block_address;
@@ -1684,10 +1678,7 @@ restart:
         pthread_mutex_lock(&mt->job_pool_m);
         j = pool_alloc(mt->job_pool);
         pthread_mutex_unlock(&mt->job_pool_m);
-        if (!j) {
-            hts_tpool_process_destroy(mt->out_queue);
-            return NULL;
-        }
+        if (!j) goto err;
         j->errcode = 0;
         j->comp_len = 0;
         j->uncomp_len = 0;
@@ -1696,16 +1687,15 @@ restart:
     }
 
     if (j->errcode == BGZF_ERR_MT) {
-        // Attempt to multi-thread decode a raw gzip stream cannot be done.
-        // We tear down the multi-threaded decoder and revert to the old code.
+        // A read reaching the gzip member must fail, but closing without
+        // reading it is normal.
         if (hts_tpool_dispatch3(mt->pool, mt->out_queue, bgzf_nul_func, j,
                                 job_cleanup, job_cleanup, 0) < 0) {
             job_cleanup(j);
-            hts_tpool_process_destroy(mt->out_queue);
-            return NULL;
+            goto err;
         }
         hts_tpool_process_ref_decr(mt->out_queue);
-        return &j->errcode;
+        return NULL;
     }
 
     // Dispatch an empty block so EOF is spotted.
@@ -1716,12 +1706,10 @@ restart:
     if (hts_tpool_dispatch3(mt->pool, mt->out_queue, bgzf_nul_func, j,
                             job_cleanup, job_cleanup, 0) < 0) {
         job_cleanup(j);
-        hts_tpool_process_destroy(mt->out_queue);
-        return NULL;
+        goto err;
     }
     if (j->errcode != 0) {
-        hts_tpool_process_destroy(mt->out_queue);
-        return &j->errcode;
+        goto err;
     }
 
     // We hit EOF so can stop reading, but we may get a subsequent
@@ -1768,7 +1756,7 @@ restart:
     pthread_cond_signal(&mt->command_c);
     pthread_mutex_unlock(&mt->command_m);
     hts_tpool_process_destroy(mt->out_queue);
-    return NULL;
+    return &mt->errcode;
 }
 
 int bgzf_thread_pool(BGZF *fp, hts_tpool *pool, int qsize) {
@@ -1842,11 +1830,11 @@ int bgzf_mt(BGZF *fp, int n_threads, int n_sub_blks)
     return 0;
 }
 
-static int mt_destroy(mtaux_t *mt)
+static int mt_destroy(mtaux_t *mt, int is_write)
 {
     int ret = 0;
 
-    // Tell the reader to shut down
+    // Blocking dispatch accepts a job after a wake so the reader can see CLOSE.
     pthread_mutex_lock(&mt->command_m);
     mt->command = CLOSE;
     pthread_cond_signal(&mt->command_c);
@@ -1857,16 +1845,19 @@ static int mt_destroy(mtaux_t *mt)
     // It's possible really late errors might be missed, but we can live with
     // that.
     ret = -(hts_tpool_process_is_shutdown(mt->out_queue) > 1);
-    // Destroying the queue first forces the writer to exit.
-    // mt->out_queue is reference counted, so destroy gets called in both
-    // this and the IO threads.  The last to do it will clean up.
-    hts_tpool_process_destroy(mt->out_queue);
+    // The writer needs the queue destroyed to exit.  A reader exits after
+    // seeing CLOSE, so join it before destroying the queue.  This prevents
+    // queue teardown from turning a real reader failure into cancellation.
+    if (is_write)
+        hts_tpool_process_destroy(mt->out_queue);
 
     // IO thread will now exit.  Wait for it and perform final clean-up.
     // If it returned non-NULL, it was not happy.
     void *retval = NULL;
     pthread_join(mt->io_task, &retval);
     ret = retval != NULL ? -1 : ret;
+    if (!is_write)
+        hts_tpool_process_destroy(mt->out_queue);
 
     pthread_mutex_destroy(&mt->job_pool_m);
     pthread_mutex_destroy(&mt->command_m);
@@ -2144,7 +2135,7 @@ static void bgzf_close_mt(BGZF *fp) {
     if (fp->mt) {
         if (!fp->mt->free_block)
             fp->uncompressed_block = NULL;
-        if (mt_destroy(fp->mt) < 0)
+        if (mt_destroy(fp->mt, fp->is_write) < 0)
             fp->errcode = BGZF_ERR_IO;
     }
 }
@@ -2210,6 +2201,10 @@ int bgzf_check_EOF(BGZF *fp) {
     int has_eof;
 
     if (fp->mt) {
+        if (fp->errcode) {
+            errno = EIO;
+            return -1;
+        }
         pthread_mutex_lock(&fp->mt->command_m);
         // fp->mt->command state transitions should be:
         // NONE -> HAS_EOF -> HAS_EOF_DONE -> NONE
@@ -2221,8 +2216,10 @@ int bgzf_check_EOF(BGZF *fp) {
         do {
             if (fp->mt->command == CLOSE) {
                 // possible error in bgzf_mt_reader
+                fp->errcode |= BGZF_ERR_IO;
+                errno = EIO;
                 pthread_mutex_unlock(&fp->mt->command_m);
-                return 0;
+                return -1;
             }
             pthread_cond_wait(&fp->mt->command_c, &fp->mt->command_m);
             switch (fp->mt->command) {
@@ -2253,6 +2250,10 @@ static inline int bgzf_seek_common(BGZF* fp,
                                    int64_t block_address, int block_offset)
 {
     if (fp->mt) {
+        if (fp->errcode) {
+            errno = EIO;
+            return -1;
+        }
         // The reader runs asynchronous and does loops of:
         //    Read block
         //    Check & process command
@@ -2267,6 +2268,12 @@ static inline int bgzf_seek_common(BGZF* fp,
         // waiting for a command.  We then wait for the response so we
         // know the seek succeeded.
         pthread_mutex_lock(&fp->mt->command_m);
+        if (fp->mt->command == CLOSE) {
+            fp->errcode |= BGZF_ERR_IO;
+            errno = EIO;
+            pthread_mutex_unlock(&fp->mt->command_m);
+            return -1;
+        }
         fp->mt->hit_eof = 0;
         // fp->mt->command state transitions should be:
         // NONE -> SEEK -> SEEK_DONE -> NONE
@@ -2283,6 +2290,11 @@ static inline int bgzf_seek_common(BGZF* fp,
                 // Resend signal intended for bgzf_mt_reader()
                 pthread_cond_signal(&fp->mt->command_c);
                 break;
+            case CLOSE:
+                fp->errcode |= BGZF_ERR_IO;
+                errno = EIO;
+                pthread_mutex_unlock(&fp->mt->command_m);
+                return -1;
             default:
                 abort();  // Should not get to any other state
             }
