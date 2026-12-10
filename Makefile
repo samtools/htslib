@@ -83,6 +83,7 @@ BUILT_TEST_PROGRAMS = \
 	test/sam \
 	test/test_alloc \
 	test/test_bgzf \
+	test/test_bgzf_encode_failure \
 	test/test_expr \
 	test/test_faidx \
 	test/test_kfunc \
@@ -711,6 +712,10 @@ check test: all $(HTSCODECS_TEST_TARGETS)
 	  HTS_PATH=. test/with-shlib.sh test/plugins-dlhts -l ./libhts.$(SHLIB_FLAVOUR); \
 	fi
 	test/test_bgzf test/bgziptest.txt
+	@scratch="$$(mktemp -d ./bgzf-encode.XXXXXX)" || exit 1; \
+	trap 'rm -f -- "$$scratch"/case.[12].[01].bgz "$$scratch"/case.[12].[01].bgz.gzi "$$scratch"/case.vcf.[12].[01].vcf.gz "$$scratch"/case.vcf.[12].[01].vcf.gz.tbi; rmdir -- "$$scratch" || exit 1' 0; \
+	trap 'exit 129' 1; trap 'exit 130' 2; trap 'exit 143' 15; \
+	test/test_bgzf_encode_failure "$$scratch/case"
 	test/test-parse-reg -t test/colons.bam
 	cd test/faidx && bash ./test-faidx.sh faidx.tst
 	cd test/sam_filter && bash ./filter.sh filter.tst
@@ -797,6 +802,14 @@ test/test_alloc: test/test_alloc.o
 
 test/test_bgzf: test/test_bgzf.o libhts.a
 	$(CC) $(LDFLAGS) -o $@ test/test_bgzf.o libhts.a $(LIBS) -lpthread
+
+test/bgzf_encode_fault.o: bgzf.c config.h $(htslib_hts_h) $(htslib_bgzf_h) $(htslib_hfile_h) $(htslib_thread_pool_h) $(htslib_hts_alloc_h) $(htslib_hts_endian_h) cram/pooled_alloc.h $(hts_internal_h) $(bgzf_internal_h) $(htslib_khash_h)
+	$(CC) $(CFLAGS) $(TARGET_CFLAGS) $(ALL_CPPFLAGS) -DBGZF_TEST_COMPRESS -c -o $@ $<
+
+test/test_bgzf_encode_failure: test/test_bgzf_encode_failure.o test/bgzf_encode_fault.o libhts.a
+	$(CC) $(LDFLAGS) -o $@ test/test_bgzf_encode_failure.o test/bgzf_encode_fault.o libhts.a $(LIBS) -lpthread
+
+test/test_bgzf_encode_failure.o: test/test_bgzf_encode_failure.c config.h $(htslib_bgzf_h) $(htslib_hfile_h) $(htslib_hts_h) $(htslib_kstring_h) $(htslib_tbx_h) $(htslib_vcf_h)
 
 test/test_expr: test/test_expr.o libhts.a
 	$(CC) $(LDFLAGS) -o $@ test/test_expr.o libhts.a $(LIBS) -lpthread
