@@ -2371,6 +2371,7 @@ struct hts_idx_t {
         uint64_t n_mapped, n_unmapped;
     } z; // keep internal states
     BGZF *otf_fp;  // Index on-the-fly output file
+    int saved_errno;  // Positive errno from threaded SAM teardown during index save
 };
 
 static char * idx_format_name(int fmt) {
@@ -2828,6 +2829,15 @@ int hts_idx_fmt(hts_idx_t *idx) {
     return idx->fmt;
 }
 
+int hts_idx_saved_errno(const hts_idx_t *idx) {
+    return idx ? idx->saved_errno : 0;
+}
+
+void hts_idx_set_errno(hts_idx_t *idx, int err) {
+    if (idx && !idx->saved_errno)
+        idx->saved_errno = err ? err : EIO;
+}
+
 // The optimizer eliminates these ed_is_big() calls; still it would be good to
 // TODO Determine endianness at configure- or compile-time
 
@@ -3022,17 +3032,21 @@ int hts_idx_save_but_not_close(hts_idx_t *idx, const char *fnidx, int fmt)
 
 static int hts_idx_close_otf_fp(hts_idx_t *idx)
 {
-    if (idx && idx->otf_fp) {
-        int ret = 0;
+    if (!idx) return 0;
+    int ret = 0;
+    if (idx->otf_fp) {
         if (need_idx_ugly_delay_hack(idx)) {
             // BAI index - write out the bytes we deferred earlier
             ret = idx_write_uint64(idx->otf_fp, idx->n_no_coor) < 0;
         }
         ret |= bgzf_close(idx->otf_fp) < 0;
         idx->otf_fp = NULL;
-        return ret == 0 ? 0 : -1;
     }
-    return 0;
+    if (idx->saved_errno) {
+        errno = idx->saved_errno;
+        return -1;
+    }
+    return ret == 0 ? 0 : -1;
 }
 
 static int idx_read_core(hts_idx_t *idx, BGZF *fp, int fmt)

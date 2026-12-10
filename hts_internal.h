@@ -80,6 +80,9 @@ char *hts_idx_locatefn(const char *fn, const char *ext);
 void hts_idx_amend_last(hts_idx_t *idx, uint64_t offset);
 
 int hts_idx_fmt(hts_idx_t *idx);
+// Store the positive error number from threaded SAM teardown during index save.
+int hts_idx_saved_errno(const hts_idx_t *idx);
+void hts_idx_set_errno(hts_idx_t *idx, int err);
 
 // Internal interface to save on-the-fly indexes.  The index file handle
 // is kept open so hts_close() can close if after writing out the EOF
