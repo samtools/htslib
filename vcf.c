@@ -4706,7 +4706,7 @@ int vcf_format(const bcf_hdr_t *h, const bcf1_t *v, kstring_t *s)
     kputc_chk_(&nomem, '\t', s);
     kputll_chk(&nomem, v->pos + 1, s); // POS
     kputc_chk_(&nomem, '\t', s);
-    kputs_chk(&nomem, v->d.id ? v->d.id : ".", s); // ID
+    kputs_chk(&nomem, v->d.id && v->d.id[0] ? v->d.id : ".", s); // ID
     kputc_chk_(&nomem, '\t', s); // REF
     if (v->n_allele > 0) kputs_chk(&nomem, v->d.allele[0], s);
     else kputc_chk_(&nomem, '.', s);
@@ -6593,13 +6593,13 @@ int bcf_add_id(const bcf_hdr_t *hdr, bcf1_t *line, const char *id)
 
     int len = strlen(id);
     char *dst = line->d.id;
-    while ( *dst && (dst=strstr(dst,id)) )
+    while ( dst && *dst && (dst=strstr(dst,id)) )
     {
         if ( dst[len]!=0 && dst[len]!=';' ) dst++;              // a prefix, not a match
         else if ( dst==line->d.id || dst[-1]==';' ) return 0;   // already present
         dst++;  // a suffix, not a match
     }
-    if ( line->d.id && (line->d.id[0]!='.' || line->d.id[1]) )
+    if ( line->d.id && line->d.id[0] && (line->d.id[0]!='.' || line->d.id[1]) )
     {
         tmp.l = strlen(line->d.id);
         kputc_chk(&nomem, ';',&tmp);
