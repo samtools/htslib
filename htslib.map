@@ -675,6 +675,7 @@ HTSLIB_1.24 {
 
 HTSLIB_1.25 {
     bcf_itr_regions;
+    regidx_set;
     sam_hdr_remove_tag_all;
     tbx_itr_regions;
 } HTSLIB_1.24;

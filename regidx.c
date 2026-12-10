@@ -26,6 +26,8 @@
 #include <config.h>
 #include <strings.h>
 #include <assert.h>
+#include <errno.h>
+#include <stdarg.h>
 #include "htslib/hts.h"
 #include "htslib/hts_alloc.h"
 #include "htslib/kstring.h"
@@ -72,6 +74,7 @@ struct reglist_t
     uint8_t *dat;           // payload data
     char *seq;              // sequence name
     int unsorted;
+    int merged;
 };
 
 // Container of all sequences
@@ -85,21 +88,28 @@ struct regidx_t
     regidx_parse_f parse;   // parse one input line
     void *usr;              // user data to pass to regidx_parse_f
     int payload_size;
+    int merge_overlaps;
     void *payload;          // temporary payload data set by regidx_parse_f (sequence is not known beforehand)
     kstring_t str;
 };
+
+static void reglist_merge(regidx_t *idx, reglist_t *list);
 
 int regidx_seq_nregs(regidx_t *idx, const char *seq)
 {
     int iseq;
     if ( khash_str2int_get(idx->seq2regs, seq, &iseq)!=0 ) return 0; // no such sequence
+    reglist_merge(idx, &idx->seq[iseq]);
     return idx->seq[iseq].nreg;
 }
 
 int regidx_nregs(regidx_t *idx)
 {
     int i, nreg = 0;
-    for (i=0; i<idx->nseq; i++) nreg += idx->seq[i].nreg;
+    for (i=0; i<idx->nseq; i++) {
+        reglist_merge(idx, &idx->seq[i]);
+        nreg += idx->seq[i].nreg;
+    }
     return nreg;
 }
 
@@ -138,8 +148,6 @@ static inline int cmp_regs(reg_t *a, reg_t *b)
     if ( a->beg > b->beg ) return 1;
     if ( a->end < b->end ) return 1;    // longer intervals come first
     if ( a->end > b->end ) return -1;
-    if ( a < b ) return -1; // this is are just for qsort reproducibility across platforms
-    if ( a > b ) return 1;
     return 0;
 }
 static int cmp_reg_ptrs(const void *a, const void *b)
@@ -148,7 +156,60 @@ static int cmp_reg_ptrs(const void *a, const void *b)
 }
 static int cmp_reg_ptrs2(const void *a, const void *b)
 {
-    return cmp_regs(*((reg_t**)a),*((reg_t**)b));
+    reg_t *ra = *(reg_t *const *)a, *rb = *(reg_t *const *)b;
+    int cmp = cmp_regs(ra, rb);
+    // Break ties by insertion order when the intervals carry payloads.
+    return cmp ? cmp : (ra > rb) - (ra < rb);
+}
+
+static void reglist_merge(regidx_t *idx, reglist_t *list)
+{
+    if (!idx->merge_overlaps || list->merged || list->nreg < 2) return;
+    if (list->unsorted) {
+        qsort(list->reg, list->nreg, sizeof(*list->reg), cmp_reg_ptrs);
+        list->unsorted = 0;
+    }
+
+    uint32_t n = 1;
+    for (uint32_t i = 1; i < list->nreg; i++) {
+        reg_t *last = &list->reg[n - 1];
+        reg_t next = list->reg[i];
+        if (next.beg > last->end)
+            list->reg[n++] = next;
+        else if (next.end > last->end)
+            last->end = next.end;
+    }
+    if (n != list->nreg) {
+        list->nreg = n;
+        free(list->idx);
+        list->idx = NULL;
+        list->nidx = 0;
+    }
+    list->merged = 1;
+}
+
+int regidx_set(regidx_t *idx, regidx_opt_t key, ...)
+{
+    if (key != merge_overlaps) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    va_list args;
+    va_start(args, key);
+    int enabled = va_arg(args, int);
+    va_end(args);
+
+    if (enabled && (idx->payload_size || idx->free)) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (!enabled && idx->merge_overlaps) {
+        for (int i = 0; i < idx->nseq; i++)
+            reglist_merge(idx, &idx->seq[i]);
+    }
+    idx->merge_overlaps = enabled != 0;
+    return 0;
 }
 
 int regidx_push(regidx_t *idx, char *chr_beg, char *chr_end, hts_pos_t beg, hts_pos_t end, void *payload)
@@ -157,6 +218,11 @@ int regidx_push(regidx_t *idx, char *chr_beg, char *chr_end, hts_pos_t beg, hts_
     if (end < 0) end = 0;
     if ( beg > MAX_COOR_0 ) beg = MAX_COOR_0;
     if ( end > MAX_COOR_0 ) end = MAX_COOR_0;
+    if (beg > end) {
+        hts_pos_t tmp = beg;
+        beg = end;
+        end = tmp;
+    }
 
     int rid;
     if (kputsn(chr_beg, chr_end-chr_beg+1, ks_clear(&idx->str)) < 0) return -1;
@@ -173,28 +239,39 @@ int regidx_push(regidx_t *idx, char *chr_beg, char *chr_end, hts_pos_t beg, hts_
             return -1;
         }
         assert(m_tmp == idx->mseq);
-        idx->seq_names[idx->nseq] = strdup(idx->str.s);
-        rid = khash_str2int_inc(idx->seq2regs, idx->seq_names[idx->nseq]);
+        char *name = strdup(idx->str.s);
+        if (!name) return -1;
+        rid = khash_str2int_inc(idx->seq2regs, name);
+        if (rid < 0) {
+            free(name);
+            return -1;
+        }
+        idx->seq_names[idx->nseq] = name;
         idx->nseq++;
     }
 
     reglist_t *list = &idx->seq[rid];
     list->seq = idx->seq_names[rid];
-    int mreg = list->mreg;
-    if (hts_resize(reg_t, list->nreg + 1, &list->mreg, &list->reg, 0) < 0)
+    uint32_t mreg = list->mreg;
+    if (hts_resize(reg_t, list->nreg + 1, &mreg, &list->reg, 0) < 0)
         return -1;
     list->reg[list->nreg].beg = beg;
     list->reg[list->nreg].end = end;
     if ( idx->payload_size ) {
         if ( mreg != list->mreg ) {
-            uint8_t *new_dat = hts_realloc_p(list->dat, idx->payload_size, list->mreg);
+            uint8_t *new_dat = hts_realloc_p(list->dat, idx->payload_size, mreg);
             if (!new_dat) return -1;
             list->dat = new_dat;
         }
         memcpy(list->dat + idx->payload_size*list->nreg, payload, idx->payload_size);
     }
+    list->mreg = mreg;
     list->nreg++;
+    list->merged = 0;
     if ( !list->unsorted && list->nreg>1 && cmp_regs(&list->reg[list->nreg-2],&list->reg[list->nreg-1])>0 ) list->unsorted = 1;
+    free(list->idx);
+    list->idx = NULL;
+    list->nidx = 0;
     return 0;
 }
 
@@ -206,7 +283,9 @@ int regidx_insert(regidx_t *idx, char *line)
     int ret = idx->parse(line,&chr_from,&chr_to,&beg,&end,idx->payload,idx->usr);
     if ( ret==-2 ) return -1;   // error
     if ( ret==-1 ) return 0;    // skip the line
-    return regidx_push(idx, chr_from,chr_to,beg,end,idx->payload);
+    ret = regidx_push(idx, chr_from,chr_to,beg,end,idx->payload);
+    if (ret < 0 && idx->free) idx->free(idx->payload);
+    return ret;
 }
 
 regidx_t *regidx_init_string(const char *str, regidx_parse_f parser, regidx_free_f free_f, size_t payload_size, void *usr_dat)
@@ -290,7 +369,8 @@ regidx_t *regidx_init(const char *fname, regidx_parse_f parser, regidx_free_f fr
     fp = hts_open(fname,"r");
     if ( !fp ) goto error;
 
-    while ((ret = hts_getline(fp, KS_SEP_LINE, &str)) > 0 ) {
+    while ((ret = hts_getline(fp, KS_SEP_LINE, &str)) >= 0) {
+        if (ret == 0) continue;
         if ( regidx_insert(idx, str.s) ) goto error;
     }
     if (ret < -1) goto error;
@@ -349,22 +429,18 @@ static int reglist_build_index_(regidx_t *regidx, reglist_t *list)
 
             uint8_t *tmp_dat = hts_malloc_p(regidx->payload_size, list->nreg);
             if (!tmp_dat) { free(ptr); return -1; }
+            reg_t *tmp_reg = hts_malloc_p(sizeof(*tmp_reg), list->nreg);
+            if (!tmp_reg) { free(tmp_dat); free(ptr); return -1; }
             for (i=0; i<list->nreg; i++) {
                 size_t iori = ptr[i] - list->reg;
                 memcpy(tmp_dat+i*regidx->payload_size,
                        list->dat+iori*regidx->payload_size,
                        regidx->payload_size);
-            }
-            free(list->dat);
-            list->dat = tmp_dat;
-
-            reg_t *tmp_reg = (reg_t*) hts_malloc_p(sizeof(reg_t), list->nreg);
-            if (!tmp_reg) { free(ptr); return -1; }
-            for (i=0; i<list->nreg; i++) {
-                size_t iori = ptr[i] - list->reg;
                 tmp_reg[i] = list->reg[iori];
             }
             free(ptr);
+            free(list->dat);
+            list->dat = tmp_dat;
             free(list->reg);
             list->reg  = tmp_reg;
             list->mreg = list->nreg;
@@ -404,11 +480,14 @@ static int reglist_build_index_(regidx_t *regidx, reglist_t *list)
 int regidx_overlap(regidx_t *regidx, const char *chr, hts_pos_t beg, hts_pos_t end, regitr_t *regitr)
 {
     if ( regitr ) regitr->seq = NULL;
+    if (end < 0 || beg > end || beg > (hts_pos_t)MAX_COOR_0) return 0;
+    if (beg < 0) beg = 0;
 
     int iseq, ireg;
     if ( khash_str2int_get(regidx->seq2regs, chr, &iseq)!=0 ) return 0;    // no such sequence
 
     reglist_t *list = &regidx->seq[iseq];
+    reglist_merge(regidx, list);
     if ( !list->nreg ) return 0;
 
     if ( list->nreg==1 )
@@ -423,20 +502,15 @@ int regidx_overlap(regidx_t *regidx, const char *chr, hts_pos_t beg, hts_pos_t e
             if (reglist_build_index_(regidx,list) < 0) return -1;
         }
 
-        int ibeg = iBIN(beg);
+        uint32_t ibeg = iBIN(beg);
         if ( ibeg >= list->nidx ) return 0;     // beg is too big
 
         // find a matching region
-        uint32_t i = list->idx[ibeg];
-        if ( !i )
-        {
-            int iend = iBIN(end);
-            if ( iend > list->nidx ) iend = list->nidx;
-            for (i=ibeg; i<=iend; i++)
-                if ( list->idx[i] ) break;
-            if ( i>iend ) return 0;
-            i = list->idx[i];
-        }
+        uint32_t i = ibeg;
+        hts_pos_t end_bin = iBIN(end);
+        while (i < list->nidx && i <= end_bin && !list->idx[i]) i++;
+        if (i == list->nidx || i > end_bin) return 0;
+        i = list->idx[i];
         for (ireg=i-1; ireg<list->nreg; ireg++)
         {
             if ( list->reg[ireg].beg > end ) return 0;   // no match, past the query region
@@ -652,6 +726,7 @@ int regitr_loop(regitr_t *regitr)
 
     itr_t_ *itr = (itr_t_*) regitr->itr;
     regidx_t *regidx = itr->ridx;
+    if (!regidx || !regidx->nseq) return 0;
 
     if ( !itr->list )    // first time here
     {
@@ -662,7 +737,7 @@ int regitr_loop(regitr_t *regitr)
     size_t iseq = itr->list - regidx->seq;
     if ( iseq >= regidx->nseq ) return 0;
 
-    if ( itr->ireg >= itr->list->nreg )
+    while ( itr->ireg >= itr->list->nreg )
     {
         iseq++;
         if ( iseq >= regidx->nseq ) return 0; // no more sequences, done
@@ -670,6 +745,7 @@ int regitr_loop(regitr_t *regitr)
         itr->list = &regidx->seq[iseq];
     }
 
+    reglist_merge(regidx, itr->list);
     regitr->seq = itr->list->seq;
     regitr->beg = itr->list->reg[itr->ireg].beg;
     regitr->end = itr->list->reg[itr->ireg].end;
