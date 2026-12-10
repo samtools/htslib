@@ -4507,6 +4507,8 @@ int vcf_parse(kstring_t *s, const bcf_hdr_t *h, bcf1_t *v)
     ret = 0;
 
  err:
+    if (ret != 0)
+        bcf_clear(v);
     return ret;
 }
 
