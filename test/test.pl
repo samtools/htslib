@@ -826,6 +826,26 @@ sub test_view
         }
     }
 
+    # Explicit local CRAM references accept localhost and triple-slash file URIs.
+    print "test_view testing explicit local CRAM references:\n";
+    $test_view_failures = 0;
+    my $ref = "$$opts{path}/ce.fa";
+    my @refs = ($ref);
+    push @refs, "file://$ref", "file://localhost$ref"
+        unless $^O =~ /^(cygwin|msys|MSWin32)$/;
+    for my $uri (@refs) {
+        my $cram = "ce-local-ref.tmp.cram";
+        my $sam = "$cram.sam_";
+        testv $opts, "./test_view $tv_args -t '$uri' -S -C ce#5.sam > $cram";
+        testv $opts, "./test_view $tv_args -i 'reference=$uri' -D $cram > $sam";
+        testv $opts, "./compare_sam.pl -nomd ce#5.sam $sam";
+    }
+    if ($test_view_failures == 0) {
+        passed($opts, "explicit local CRAM references");
+    } else {
+        failed($opts, "explicit local CRAM references", "$test_view_failures subtests failed");
+    }
+
     # BAM files with alignment records that span BGZF blocks
     # HTSlib starts a new block if an alignment is likely to overflow the
     # current one, so for its own data this will only happen for records
