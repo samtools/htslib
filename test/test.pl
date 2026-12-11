@@ -47,6 +47,7 @@ run_test('test_multi_ref',$opts,4);
 
 run_test('test_view',$opts,0);
 run_test('test_view',$opts,4);
+run_test('test_cram_bad_fai',$opts);
 
 run_test('test_MD',$opts);
 
@@ -707,6 +708,30 @@ sub test_multi_ref
         passed($opts, "multi-ref conversions");
     } else {
         failed($opts, "multi-ref conversions", "$test_view_failures subtests failed");
+    }
+}
+
+# A reference .fai whose line width is smaller than its base count used to
+# make load_ref_portion() write past the end of the sequence buffer, so it
+# has to be rejected while reading the index.
+sub test_cram_bad_fai
+{
+    my ($opts) = @_;
+    my $test = "test_cram_bad_fai";
+    my $fai = "$$opts{tmp}/bad_width.fai";
+
+    open(my $fh, '>', $fai) or error("$fai: $!");
+    print $fh "CHROMOSOME_I\t1009800\t14\t10\t9\n" or error("$fai: $!");
+    close($fh) or error("$fai: $!");
+
+    my $cmd = "$$opts{path}/test_view -t '$$opts{path}/ce.fa##idx##$fai' -S -C '$$opts{path}/ce#5b.sam'";
+    print "$test:\n";
+    print "\t$cmd\n";
+    my ($ret, $out, $err) = _cmd3("$cmd > $$opts{tmp}/bad_width.cram");
+    if ( $ret && defined($err) && $err =~ /Malformed index file/ ) {
+        passed($opts, $test);
+    } else {
+        failed($opts, $test, "malformed .fai was not rejected");
     }
 }
 
