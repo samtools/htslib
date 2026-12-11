@@ -417,6 +417,7 @@ void set_message_response(Transaction *transact, const char *content_type,
 
     if (!vers) {
         set_error_response(transact, 505);
+        return;
     }
 
     if ((transact->flags & TRANSACT_TEXT_CONST) == 0
@@ -428,6 +429,7 @@ void set_message_response(Transaction *transact, const char *content_type,
     text = malloc(text_len);
     if (text == NULL) {
         set_error_response(transact, 500);
+        return;
     }
 
     l = (size_t) snprintf(text, text_len,
@@ -441,6 +443,7 @@ void set_message_response(Transaction *transact, const char *content_type,
     if (l > text_len || text_len - l < len) { // Shouldn't happen
         free(text);
         set_error_response(transact, 500);
+        return;
     }
 
     memcpy(text + l, message, len);
