@@ -44,6 +44,7 @@ run_test('test_index',$opts, 4);
 
 run_test('test_multi_ref',$opts,0);
 run_test('test_multi_ref',$opts,4);
+run_test('test_cram_reproducible',$opts);
 
 run_test('test_view',$opts,0);
 run_test('test_view',$opts,4);
@@ -707,6 +708,30 @@ sub test_multi_ref
         passed($opts, "multi-ref conversions");
     } else {
         failed($opts, "multi-ref conversions", "$test_view_failures subtests failed");
+    }
+}
+
+# Threaded CRAM output must not depend on which thread finishes first.
+sub test_cram_reproducible
+{
+    my ($opts) = @_;
+
+    print "test_view testing CRAM output is identical whatever the thread count:\n";
+    $test_view_failures = 0;
+
+    my @runs = (0, 1, 4, 4, 8);
+    for my $i (0..$#runs) {
+        my $t = $runs[$i] ? "-\@$runs[$i]" : "";
+        testv $opts, "./test_view $t -o seqs_per_slice=10 -o version=3.1 -t ce.fa -C ce#1000.sam > reproducible.tmp.$i.cram";
+    }
+    for my $i (1..$#runs) {
+        testv $opts, "cmp reproducible.tmp.0.cram reproducible.tmp.$i.cram";
+    }
+
+    if ($test_view_failures == 0) {
+        passed($opts, "reproducible CRAM across thread counts");
+    } else {
+        failed($opts, "reproducible CRAM across thread counts", "$test_view_failures subtests failed");
     }
 }
 
