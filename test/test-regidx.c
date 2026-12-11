@@ -247,6 +247,91 @@ void test_random(int nregs, uint32_t min, uint32_t max)
     regidx_destroy(idx);
     free(str.s);
 }
+static void test_index_updates(void)
+{
+    regidx_t *idx = regidx_init_string("chr1\t1\t5\nchr1\t20\t30\n",
+                                      regidx_parse_tab, NULL, 0, NULL);
+    if (!idx) error("Could not initialize the region index\n");
+
+    if (regidx_overlap(idx, "chr1", 0, 0, NULL) != 1)
+        error("Missing initial region\n");
+    if (regidx_insert(idx, "chr1\t40005\t40001") != 0)
+        error("Could not add a region to an indexed sequence\n");
+    if (regidx_overlap(idx, "chr1", 40002, 40002, NULL) != 1)
+        error("Missing newly inserted region with reversed endpoints\n");
+    if (regidx_overlap(idx, "chr1", 8192, HTS_POS_MAX, NULL) != 1)
+        error("Missing overlap for a query crossing an empty bin\n");
+    if (regidx_overlap(idx, "chr1", 49152, HTS_POS_MAX, NULL) != 0)
+        error("Unexpected overlap beyond the last interval\n");
+    regidx_destroy(idx);
+}
+
+static void test_payload_order(void)
+{
+    regidx_t *idx = regidx_init(NULL, NULL, NULL, sizeof(int), NULL);
+    if (!idx) error("Could not initialize the region index\n");
+    char seq[] = "chr1";
+    hts_pos_t pos[] = {20, 10, 20};
+    for (int i = 0; i < 3; i++)
+        if (regidx_push(idx, seq, seq + 3, pos[i], pos[i], &i) != 0)
+            error("Could not insert a test interval\n");
+
+    regitr_t *itr = regitr_init(idx);
+    if (!itr || regidx_overlap(idx, seq, 20, 20, itr) != 1)
+        error("Missing test intervals\n");
+    for (int expected = 0; expected <= 2; expected += 2)
+        if (!regitr_overlap(itr) || regitr_payload(itr, int) != expected)
+            error("Payloads at equal coordinates changed order\n");
+    if (regitr_overlap(itr)) error("Unexpected test interval\n");
+    regitr_destroy(itr);
+    regidx_destroy(idx);
+}
+
+static void test_merge_overlaps(void)
+{
+    regidx_t *idx = regidx_init_string("chr2:20000-30000\nchr1:1-5\nchr2:10-20000\n"
+                                       "chr2:13-17\nchr2:30001-35000\n",
+                                       regidx_parse_reg, NULL, 0, NULL);
+    if (!idx) error("Could not initialize the region index\n");
+    if (regidx_nregs(idx) != 5 || regidx_overlap(idx, "chr2", 19, 19, NULL) != 1)
+        error("Unexpected regions before enabling merging\n");
+    if (regidx_set(idx, merge_overlaps, 1) != 0)
+        error("Could not enable merging\n");
+
+    regitr_t *itr = regitr_init(idx);
+    if (!itr || regidx_overlap(idx, "chr2", 19999, 19999, itr) != 1 ||
+        !regitr_overlap(itr) || itr->beg != 9 || itr->end != 29999 || regitr_overlap(itr))
+        error("Overlap lookup did not return the merged interval\n");
+    if (regidx_overlap(idx, "chr2", 34000, 34000, NULL) != 1)
+        error("Overlap lookup missed an interval after merging earlier intervals\n");
+    if (regidx_nregs(idx) != 3 || regidx_seq_nregs(idx, "chr2") != 2)
+        error("Unexpected count after merging overlaps\n");
+    regitr_reset(idx, itr);
+    if (!regitr_loop(itr) || strcmp(itr->seq, "chr2") || itr->beg != 9 || itr->end != 29999 ||
+        !regitr_loop(itr) || strcmp(itr->seq, "chr2") || itr->beg != 30000 || itr->end != 34999 ||
+        !regitr_loop(itr) || strcmp(itr->seq, "chr1") || regitr_loop(itr))
+        error("Merged iteration changed sequence order or joined adjacent intervals\n");
+    regitr_destroy(itr);
+
+    if (regidx_insert(idx, "chr2:30000-30001") != 0)
+        error("Could not insert a bridging interval\n");
+    itr = regitr_init(idx);
+    if (!itr || !regitr_loop(itr) || itr->beg != 9 || itr->end != 34999 ||
+        !regitr_loop(itr) || strcmp(itr->seq, "chr1") || regitr_loop(itr))
+        error("Iteration did not merge an interval inserted after lookup\n");
+    regitr_destroy(itr);
+
+    if (regidx_set(idx, merge_overlaps, 0) != 0 ||
+        regidx_insert(idx, "chr2:10-15") != 0 || regidx_seq_nregs(idx, "chr2") != 2)
+        error("Unexpected count after disabling merging\n");
+    regidx_destroy(idx);
+
+    idx = regidx_init(NULL, NULL, NULL, sizeof(int), NULL);
+    if (!idx || regidx_set(idx, merge_overlaps, 1) != -1)
+        error("Merging accepted an index with payloads\n");
+    regidx_destroy(idx);
+}
+
 void test_bed_missing_end(void)
 {
     // A BED line with no END column must be rejected without reading past
@@ -482,6 +567,9 @@ int main(int argc, char **argv)
 
     info("Testing BED line with missing END\n");
     test_bed_missing_end();
+    test_index_updates();
+    test_payload_order();
+    test_merge_overlaps();
 
     info("Testing custom payload\n");
     test_custom_payload();
