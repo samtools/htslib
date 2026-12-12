@@ -1547,7 +1547,7 @@ static inline int hts_reg2bin(hts_pos_t beg, hts_pos_t end, int min_shift, int n
 /// Compute the level of a bin in a binning index
 static inline int hts_bin_level(int bin) {
     int l, b;
-    for (l = 0, b = bin; b; ++l, b = hts_bin_parent(b));
+    for (l = 0, b = bin; b > 0; ++l, b = hts_bin_parent(b));
     return l;
 }
 

@@ -3298,7 +3298,9 @@ static inline int reg2bins_wide(int64_t beg, int64_t end, hts_itr_t *itr, int mi
     for (i = kh_begin(bidx); i != kh_end(bidx); i++) {
         if (!kh_exist(bidx, i)) continue;
         hts_pos_t bin = (hts_pos_t) kh_key(bidx, i);
-        int level = hts_bin_level(bin);
+        int level;
+        if (bin > INT_MAX) continue; // Dodgy index?
+        level = hts_bin_level(bin);
         if (level > n_lvls) continue; // Dodgy index?
         hts_pos_t first = hts_bin_first(level);
         hts_pos_t beg_at_level = first + (beg >> (max_shift - 3 * level));
@@ -3414,7 +3416,9 @@ static inline int reg2intervals_wide(hts_itr_t *iter, const bidx_t *bidx,
     for (i = kh_begin(bidx); i != kh_end(bidx); i++) {
         if (!kh_exist(bidx, i)) continue;
         hts_pos_t bin = (hts_pos_t) kh_key(bidx, i);
-        int level = hts_bin_level(bin);
+        int level;
+        if (bin > INT_MAX) continue; // Dodgy index?
+        level = hts_bin_level(bin);
         if (level > n_lvls) continue; // Dodgy index?
         hts_pos_t first = hts_bin_first(level);
         hts_pos_t beg_at_level = first + (beg >> (max_shift - 3 * level));
