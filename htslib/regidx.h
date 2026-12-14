@@ -155,13 +155,31 @@ regidx_t *regidx_init_string(const char *string, regidx_parse_f parsef, regidx_f
 HTSLIB_EXPORT
 void regidx_destroy(regidx_t *idx);
 
+typedef enum {
+    merge_overlaps   // merge overlapping regions on each sequence
+} regidx_opt_t;
+
+/*
+ *  regidx_set() - set an index option. Returns 0 on success or -1 on error.
+ *
+ *  merge_overlaps takes an int (zero to disable, nonzero to enable).
+ *  When enabled, overlapping intervals on each sequence are combined before
+ *  counting, iterating, or querying them. Adjacent intervals remain separate.
+ *  This option is disabled by default and requires an index created with
+ *  payload_size 0 and a NULL free callback. Disabling it finishes any pending
+ *  merges and applies to subsequent inserts. Changing the option invalidates
+ *  any existing iterators.
+ */
+HTSLIB_EXPORT
+int regidx_set(regidx_t *idx, regidx_opt_t key, ...);
+
 /*
  *  regidx_overlap() - check overlap of the location chr:from-to with regions
  *  @param beg,end:     0-based start, end coordinate (inclusive)
  *  @param itr:         pointer to iterator, can be NULL if regidx_loop not needed
  *
- *  Returns 0 if there is no overlap or 1 if overlap is found. The overlapping
- *  regions can be iterated as shown in the example above.
+ *  Returns 0 if there is no overlap, 1 if an overlap is found, or -1 on error.
+ *  The overlapping regions can be iterated as shown in the example above.
  */
 HTSLIB_EXPORT
 int regidx_overlap(regidx_t *idx, const char *chr, hts_pos_t beg, hts_pos_t end, regitr_t *itr);
@@ -169,7 +187,8 @@ int regidx_overlap(regidx_t *idx, const char *chr, hts_pos_t beg, hts_pos_t end,
 /*
  *  regidx_insert() - add a new region.
  *  regidx_insert_list() - add new regions from a list
- *  regidx_push() - low level insertion of a new region
+ *  regidx_push() - low level insertion of a new region. The endpoints are
+ *                 clamped to [0, REGIDX_MAX] and put in ascending order.
  *
  *  Returns 0 on success or -1 on error.
  */
