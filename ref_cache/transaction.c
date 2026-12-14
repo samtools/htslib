@@ -561,9 +561,10 @@ Write_result transaction_send_data(Transaction *transact, int fd) {
     case TRANSACT_SENDING_TEXT: {
         ssize_t bytes;
         assert(transact->text != NULL);
-        bytes = write(fd, transact->text, transact->sz - transact->out);
+        bytes = write(fd, transact->text + transact->out,
+                      transact->sz - transact->out);
         if (bytes < 0) {
-            if (errno != EAGAIN || errno != EWOULDBLOCK || errno != EINTR) {
+            if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
                 fprintf(stderr, "Error from fd #%d : %s\n", fd, strerror(errno));
                 return WRITE_ERROR;
             }
@@ -593,7 +594,7 @@ Write_result transaction_send_data(Transaction *transact, int fd) {
         if (available < end) end = available;
         sent = send_file(transact, fd, ref_fd, end);
         if (sent < 0) {
-            if (errno != EAGAIN || errno != EWOULDBLOCK) {
+            if (errno != EAGAIN && errno != EWOULDBLOCK) {
                 fprintf(stderr, "sendfile fd #%d : %s\n", fd, strerror(errno));
                 return WRITE_ERROR;
             }
