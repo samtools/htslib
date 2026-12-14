@@ -2286,7 +2286,9 @@ static refs_t *refs_create(void) {
 static BGZF *bgzf_open_ref(char *fn, char *mode, int is_md5) {
     BGZF *fp;
 
-    if (strncmp(fn, "file://", 7) == 0)
+    if (strncmp(fn, "file://localhost/", 17) == 0)
+        fn += 16;
+    else if (strncmp(fn, "file://", 7) == 0)
         fn += 7;
 
     if (!is_md5 && !hisremote(fn)) {
