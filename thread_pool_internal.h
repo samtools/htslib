@@ -83,6 +83,7 @@ typedef struct {
     int idx;
     pthread_t tid;
     pthread_cond_t  pending_c; // when waiting for a job
+    struct hts_tpool_process *cleanup_queue; // result cleanup on this worker
 } hts_tpool_worker;
 
 /*
@@ -111,6 +112,7 @@ struct hts_tpool_process {
     int n_input;                     // no. items in input queue; was njobs
     int n_output;                    // no. items in output queue
     int n_processing;                // no. items being processed (executing)
+    int n_cleanup;                   // failed-result cleanup callbacks in progress
 
     int shutdown;                    // true if pool is being destroyed
     int in_only;                     // if true, don't queue result up.
@@ -121,7 +123,7 @@ struct hts_tpool_process {
     pthread_cond_t output_avail_c;   // Signalled on each new output
     pthread_cond_t input_not_full_c; // Input queue is no longer full
     pthread_cond_t input_empty_c;    // Input queue has become empty
-    pthread_cond_t none_processing_c;// n_processing has hit zero
+    pthread_cond_t none_processing_c;// processing or cleanup state changed
 
     struct hts_tpool_process *next, *prev;// to form circular linked list.
 };

@@ -65,6 +65,9 @@ shlib-exports-*.txt
 /test/test-bcf-translate
 /test/test-bcf_set_variant_type
 /test/test_bgzf
+/test/test_sam_close_result_failure
+/test/thread_pool_sam_fault.o
+/test/sam_close_fault_sam.o
 /test/test_expr
 /test/test_faidx
 /test/test_index

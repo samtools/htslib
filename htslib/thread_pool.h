@@ -197,6 +197,17 @@ int hts_tpool_dispatch2(hts_tpool *p, hts_tpool_process *q,
  * For jobs that are processed normally, it is the responsibility of
  * exec_func() and / or consumers of any results to do any cleaning up
  * necessary.
+ *
+ * On a failed result allocation, result_cleanup() may run on a worker
+ * after its queue enters error shutdown.  A callback may flush its own
+ * queue to wait for active jobs other than cleanup callbacks.  Queued
+ * input and output may remain, and a zero flush return does not mean all
+ * input ran or all output was consumed.  The callback must not release
+ * state needed by queued cleanup or peer callbacks.  A callback may
+ * destroy its queue only if it owns the destruction reference and no
+ * other caller will destroy it.
+ * Every concurrent external queue user must hold its own reference until
+ * it is finished.  An external flush waits for all active cleanup callbacks.
  */
 HTSLIB_EXPORT
 int hts_tpool_dispatch3(hts_tpool *p, hts_tpool_process *q,
