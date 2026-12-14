@@ -65,6 +65,7 @@ shlib-exports-*.txt
 /test/test-bcf-translate
 /test/test-bcf_set_variant_type
 /test/test_bgzf
+/test/test_vcf_index_boundary
 /test/test_expr
 /test/test_faidx
 /test/test_index
