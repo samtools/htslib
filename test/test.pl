@@ -1517,6 +1517,9 @@ sub test_realn {
 
     # Make sure multiple matches are treated the same way as a single match of the same length.
     test_cmd($opts, cmd => "$test_realn -f $$opts{path}/realn03.fa -e -i $$opts{path}/realn03.sam -o -", out => "realn03_exp.sam");
+
+    # Alignments where the usable part of the reference is shorter than the query.
+    test_cmd($opts, cmd => "$test_realn -f $$opts{path}/realn04.fa -i $$opts{path}/realn04.sam -o -", out => "realn04_exp.sam");
 }
 
 sub test_bcf_set_variant_type

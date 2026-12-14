@@ -48,6 +48,18 @@ static float g_qual2prob[256];
 
 #define set_u(u, b, i, k) { int x=(i)-(b); x=x>0?x:0; (u)=((k)-x+1)*3; }
 
+/* Round a phred-scaled score to int.  log() below returns -inf when a
+   probability has underflowed to zero, and 0/0 gives NaN, either of which
+   makes the score +inf or NaN.  Converting those to int is undefined, so
+   report INT_MIN, which is the documented failure value for
+   probaln_glocal() and also what the conversion happens to produce on the
+   compilers we use.  log() of a finite positive argument cannot make the
+   score large and negative, so only the upper end needs checking. */
+static inline int phred_to_int(double phred)
+{
+    return phred < INT_MAX ? (int) phred : INT_MIN;
+}
+
 /*
   The topology of the profile HMM:
 
@@ -281,7 +293,7 @@ int probaln_glocal(const uint8_t *ref, int l_ref, const uint8_t *query,
             if (p < 1e-100) Pr1 += -4.343 * log(p), p = 1.;
         }
         Pr1 += -4.343 * log(p * l_ref * l_query);
-        Pr = (int)(Pr1 + .499);
+        Pr = phred_to_int(Pr1 + .499);
         if (!is_backward) { // skip backward and MAP
             free(f); free(s); free(qual);
             return Pr;
@@ -416,7 +428,7 @@ int probaln_glocal(const uint8_t *ref, int l_ref, const uint8_t *query,
 #endif
         max /= sum; sum *= s[i]; // if everything works as is expected, sum == 1.0
         if (state) state[i-1] = max_k;
-        if (q) k = (int)(-4.343 * log(1. - max) + .499), q[i-1] = k > 100? 99 : k;
+        if (q) k = phred_to_int(-4.343 * log(1. - max) + .499), q[i-1] = k > 100? 99 : k;
 #ifdef PROBALN_MAIN
         k = 0;
         set_u(k, bw, 0, 0);
