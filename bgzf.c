@@ -1495,9 +1495,8 @@ static void *bgzf_mt_writer(void *vp) {
         pthread_mutex_unlock(&mt->job_pool_m);
     }
 
-    if (hflush(fp->fp) != 0)
-        goto err;
-
+    // On a successful close, bgzf_close has already drained the queue and
+    // flushed the stream.  Another flush here could retry failed output.
     hts_tpool_process_destroy(mt->out_queue);
 
     return NULL;
@@ -2151,9 +2150,13 @@ static void bgzf_close_mt(BGZF *fp) {
 
 int bgzf_close(BGZF* fp)
 {
-    int ret, block_length, write_failed = 0;
+    int ret, block_length, write_failed;
     if (fp == 0) return -1;
-    if (fp->is_write && fp->is_compressed) {
+    // The writer thread may still update hFILE's error indicator.  Read it
+    // here only when there is no writer to race with.
+    write_failed = fp->is_write && (fp->errcode != 0 ||
+                                    (!fp->mt && herrno(fp->fp) != 0));
+    if (fp->is_write && fp->is_compressed && !write_failed) {
         // On failure, carry on to release all resources, but don't try to
         // write any more data.
         if (bgzf_flush(fp) != 0) {
