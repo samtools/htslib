@@ -98,6 +98,7 @@ BUILT_TEST_PROGRAMS = \
 	test/test_view \
 	test/test_index \
 	test/test_index_load \
+	test/test_cram_codecs \
 	test/test-vcf-api \
 	test/test-vcf-sweep \
 	test/test-bcf-sr \
@@ -700,6 +701,7 @@ check test: all $(HTSCODECS_TEST_TARGETS)
 	test/test_ksort
 	test/test_kstring
 	test/test_nibbles -v
+	test/test_cram_codecs
 	test/test_str2int
 	test/test_time_funcs
 	test/fieldarith test/fieldarith.sam
@@ -846,6 +848,9 @@ test/test_index: test/test_index.o libhts.a
 test/test_index_load: test/test_index_load.o libhts.a
 	$(CC) $(LDFLAGS) -o $@ test/test_index_load.o libhts.a $(LIBS) -lpthread
 
+test/test_cram_codecs: test/test_cram_codecs.o libhts.a
+	$(CC) $(LDFLAGS) -o $@ test/test_cram_codecs.o libhts.a $(LIBS) -lpthread
+
 test/test-vcf-api: test/test-vcf-api.o libhts.a
 	$(CC) $(LDFLAGS) -o $@ test/test-vcf-api.o libhts.a $(LIBS) -lpthread
 
@@ -946,6 +951,7 @@ test/test_view.o: test/test_view.c config.h $(cram_h) $(htslib_sam_h) $(htslib_v
 test/test_faidx.o: test/test_faidx.c config.h $(htslib_faidx_h)
 test/test_index.o: test/test_index.c config.h $(htslib_sam_h) $(htslib_vcf_h)
 test/test_index_load.o: test/test_index_load.c config.h $(htslib_hts_h) $(htslib_bgzf_h) $(htslib_hts_endian_h)
+test/test_cram_codecs.o: test/test_cram_codecs.c config.h cram/cram_codecs.c $(fuzz_settings_h) $(htslib_hts_alloc_h) $(htslib_hts_endian_h) $(htscodecs_varint_h) $(htscodecs_pack_h) $(htscodecs_rle_h) $(cram_h)
 test/test-vcf-api.o: test/test-vcf-api.c config.h $(htslib_hts_h) $(htslib_hts_alloc_h) $(htslib_vcf_h) $(htslib_vcfutils_h) $(htslib_kbitset_h) $(htslib_kstring_h) $(htslib_kseq_h)
 test/test-vcf-sweep.o: test/test-vcf-sweep.c config.h $(htslib_vcf_sweep_h)
 test/test-bcf-sr.o: test/test-bcf-sr.c config.h $(htslib_hts_alloc_h) $(htslib_hts_defs_h) $(htslib_synced_bcf_reader_h) $(htslib_hts_h) $(htslib_vcf_h)
