@@ -66,11 +66,16 @@ int bcf_calc_ac(const bcf_hdr_t *header, bcf1_t *line, int *ac, int which)
                 }
                 return 0;
             }
-            int nac = 0;
+            // Accumulate in 64 bits so that large valid counts cannot overflow
+            int64_t nac = 0;
+            int ac_missing = 0;
+            // Negative values are the missing or vector_end sentinels (or
+            // otherwise invalid) and must not be used as allele counts.
             #define BRANCH_INT(type_t, convert) {        \
                 for (i=0; i<ac_len; i++)        \
                 {                               \
                     type_t val = convert(ac_ptr + i * sizeof(type_t)); \
+                    if ( val<0 ) { ac_missing = 1; break; } \
                     ac[i+1] = val;             \
                     nac += val;                \
                 }                               \
@@ -82,13 +87,19 @@ int bcf_calc_ac(const bcf_hdr_t *header, bcf1_t *line, int *ac, int which)
                 default: hts_log_error("Unexpected type %d at %s:%"PRIhts_pos, ac_type, header->id[BCF_DT_CTG][line->rid].key, line->pos+1); exit(1); break;
             }
             #undef BRANCH_INT
-            if ( an<nac )
+            if ( !ac_missing )
             {
-                hts_log_error("Incorrect AN/AC counts at %s:%"PRIhts_pos, header->id[BCF_DT_CTG][line->rid].key, line->pos+1);
-                exit(1);
+                if ( an<nac )
+                {
+                    hts_log_error("Incorrect AN/AC counts at %s:%"PRIhts_pos, header->id[BCF_DT_CTG][line->rid].key, line->pos+1);
+                    exit(1);
+                }
+                ac[0] = an - nac;
+                return 1;
             }
-            ac[0] = an - nac;
-            return 1;
+            // INFO/AC is (partially) missing: discard any values copied so
+            // far and fall back to FORMAT/GT if permitted.
+            for (i=0; i<line->n_allele; i++) ac[i]=0;
         }
     }
 
@@ -103,7 +114,7 @@ int bcf_calc_ac(const bcf_hdr_t *header, bcf1_t *line, int *ac, int which)
         for (i=0; i<(int)line->n_fmt; i++)
             if ( line->d.fmt[i].id==gt_id ) { fmt_gt = &line->d.fmt[i]; break; }
         if ( !fmt_gt ) return 0;
-        #define BRANCH_INT(type_t, convert, vector_end) { \
+        #define BRANCH_INT(type_t, convert, missing, vector_end) { \
             for (i=0; i<line->n_sample; i++) \
             { \
                 uint8_t *p = (fmt_gt->p + i*fmt_gt->size); \
@@ -112,6 +123,7 @@ int bcf_calc_ac(const bcf_hdr_t *header, bcf1_t *line, int *ac, int which)
                 { \
                     int32_t val = convert(&p[ial * sizeof(type_t)]); \
                     if ( val==vector_end ) break; /* smaller ploidy */ \
+                    if ( val==missing ) continue; /* missing integer value */ \
                     if ( bcf_gt_is_missing(val) ) continue; /* missing allele */ \
                     if ( (unsigned)val>>1 > line->n_allele ) \
                     { \
@@ -123,9 +135,9 @@ int bcf_calc_ac(const bcf_hdr_t *header, bcf1_t *line, int *ac, int which)
             } \
         }
         switch (fmt_gt->type) {
-            case BCF_BT_INT8:  BRANCH_INT(int8_t,  le_to_i8,  bcf_int8_vector_end); break;
-            case BCF_BT_INT16: BRANCH_INT(int16_t, le_to_i16, bcf_int16_vector_end); break;
-            case BCF_BT_INT32: BRANCH_INT(int32_t, le_to_i32, bcf_int32_vector_end); break;
+            case BCF_BT_INT8:  BRANCH_INT(int8_t,  le_to_i8,  bcf_int8_missing,  bcf_int8_vector_end); break;
+            case BCF_BT_INT16: BRANCH_INT(int16_t, le_to_i16, bcf_int16_missing, bcf_int16_vector_end); break;
+            case BCF_BT_INT32: BRANCH_INT(int32_t, le_to_i32, bcf_int32_missing, bcf_int32_vector_end); break;
             default: hts_log_error("Unexpected type %d at %s:%"PRIhts_pos, fmt_gt->type, header->id[BCF_DT_CTG][line->rid].key, line->pos+1); exit(1); break;
         }
         #undef BRANCH_INT

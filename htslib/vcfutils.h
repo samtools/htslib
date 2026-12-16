@@ -86,6 +86,9 @@ int bcf_remove_allele_set(const bcf_hdr_t *header, bcf1_t *line, const struct kb
  *
  *  The value of @p which determines if existing INFO/AC,AN can be
  *  used (BCF_UN_INFO) and and if indv fields can be split (BCF_UN_FMT).
+ *  INFO/AC,AN are only used if all values are present; if any are
+ *  missing the counts are taken from FORMAT/GT when BCF_UN_FMT is set,
+ *  otherwise 0 is returned.
  *
  *  @bug
  *  It is difficult to tell if a 0 return value was caused by the
