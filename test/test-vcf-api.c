@@ -1349,6 +1349,99 @@ void test_bcf_negative_gt_allele(void)
     kbs_destroy(rm_set);
 }
 
+static void check_calc_ac(const bcf_hdr_t *hdr, bcf1_t *rec, int which,
+                          int exp_ret, const int *exp_ac, const char *desc)
+{
+    int ac[4] = { -999, -999, -999, -999 }, i, ret;
+
+    ret = bcf_calc_ac(hdr, rec, ac, which);
+    if (ret != exp_ret)
+        error("bcf_calc_ac(%s, which=%d) returned %d, expected %d",
+              desc, which, ret, exp_ret);
+    if (ret != 1)
+        return;
+    for (i = 0; i < rec->n_allele; i++) {
+        if (ac[i] != exp_ac[i])
+            error("bcf_calc_ac(%s, which=%d): ac[%d] = %d, expected %d",
+                  desc, which, i, ac[i], exp_ac[i]);
+    }
+}
+
+// Missing values in INFO/AC must not be used as (negative) allele counts.
+// See samtools/htslib#2237
+static void test_bcf_calc_ac(void)
+{
+    char header[] = "##fileformat=VCFv4.2\n"
+        "##contig=<ID=1>\n"
+        "##INFO=<ID=AC,Number=A,Type=Integer,Description=\"Allele count\">\n"
+        "##INFO=<ID=AN,Number=1,Type=Integer,Description=\"Allele number\">\n"
+        "##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype\">\n"
+        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tA\tB\tC\n";
+    const struct {
+        const char *line;
+        int info_ret;   // expected return with BCF_UN_INFO only
+        int ac[3];      // expected counts (INFO|FMT and FMT only)
+    } tests[] = {
+        // INFO/AC,AN deliberately differ from GT to show which was used
+        { "1\t100\t.\tA\tG\t.\t.\tAN=10;AC=3\tGT\t0/1\t0/1\t0/0",  1, { 7, 3 } },
+        { "1\t100\t.\tA\tG\t.\t.\tAN=10;AC=0\tGT\t0/1\t0/1\t0/0",  1, { 10, 0 } },
+        { "1\t200\t.\tA\tG\t.\t.\tAN=6;AC=.\tGT\t0/1\t0/1\t0/0",   0, { 4, 2 } },
+        { "1\t300\t.\tA\tG\t.\t.\tAN=.;AC=2\tGT\t0/1\t0/1\t0/0",   0, { 4, 2 } },
+        { "1\t400\t.\tA\tG,T\t.\t.\tAN=6;AC=1,.\tGT\t0/1\t1/2\t0/0", 0, { 3, 2, 1 } },
+        { "1\t500\t.\tA\tG,T\t.\t.\tAN=6;AC=.,1\tGT\t0/1\t1/2\t0/0", 0, { 3, 2, 1 } },
+        { "1\t600\t.\tA\tG,T\t.\t.\tAN=1000;AC=300,.\tGT\t0/1\t1/2\t0/0", 0, { 3, 2, 1 } },
+        { "1\t700\t.\tA\tG,T\t.\t.\tAN=100000;AC=70000,.\tGT\t0/1\t1/2\t0/0", 0, { 3, 2, 1 } },
+        { "1\t800\t.\tA\tG\t.\t.\tAN=6;AC=.\tGT\t0/1\t./.\t1",     0, { 1, 2 } },
+    };
+    int32_t ac_vec_end[2] = { 1, bcf_int32_vector_end }, an = 6;
+    int32_t gt[6] = { bcf_gt_unphased(0), bcf_gt_unphased(1),
+                      bcf_int32_missing, bcf_int32_vector_end,
+                      bcf_gt_unphased(1), bcf_gt_unphased(1) };
+    const int exp_info[2] = { 7, 3 }, exp_multi[3] = { 3, 2, 1 };
+    const int exp_gt_missing[2] = { 1, 3 };
+    kstring_t kstr = KS_INITIALIZE;
+    bcf_hdr_t *hdr = bcf_hdr_init("r");
+    bcf1_t *rec = bcf_init();
+    size_t i;
+
+    if (!hdr || !rec)
+        error("Out of memory");
+    check0(bcf_hdr_parse(hdr, header));
+
+    for (i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
+        const int *info_ac = tests[i].info_ret ? tests[i].ac : NULL;
+        check0(read_vcf_line(tests[i].line, hdr, rec, &kstr));
+        check_calc_ac(hdr, rec, BCF_UN_INFO, tests[i].info_ret, info_ac,
+                      tests[i].line);
+        // With a complete INFO/AC the first record uses INFO, not GT
+        check_calc_ac(hdr, rec, BCF_UN_INFO|BCF_UN_FMT, 1,
+                      i == 0 ? exp_info : tests[i].ac, tests[i].line);
+        if (i > 1)
+            check_calc_ac(hdr, rec, BCF_UN_FMT, 1, tests[i].ac,
+                          tests[i].line);
+    }
+
+    // INFO/AC padded with vector_end, as could be written by the API
+    check0(read_vcf_line("1\t900\t.\tA\tG,T\t.\t.\t.\tGT\t0/1\t1/2\t0/0",
+                         hdr, rec, &kstr));
+    check0(bcf_update_info_int32(hdr, rec, "AN", &an, 1));
+    check0(bcf_update_info_int32(hdr, rec, "AC", ac_vec_end, 2));
+    check_calc_ac(hdr, rec, BCF_UN_INFO, 0, NULL, "AC=1,<vector_end>");
+    check_calc_ac(hdr, rec, BCF_UN_INFO|BCF_UN_FMT, 1, exp_multi,
+                  "AC=1,<vector_end>");
+
+    // GT containing the integer missing value is a missing genotype
+    check0(read_vcf_line("1\t1000\t.\tA\tG\t.\t.\t.\tGT\t0/0\t0/0\t0/0",
+                         hdr, rec, &kstr));
+    check0(bcf_update_genotypes(hdr, rec, gt, 6));
+    check_calc_ac(hdr, rec, BCF_UN_FMT, 1, exp_gt_missing,
+                  "GT=<missing>");
+
+    bcf_destroy(rec);
+    bcf_hdr_destroy(hdr);
+    ks_free(&kstr);
+}
+
 static void check_id(const bcf_hdr_t *hdr, bcf1_t *rec, const char *id)
 {
     kstring_t str = KS_INITIALIZE, exp = KS_INITIALIZE;
@@ -1427,5 +1520,6 @@ int main(int argc, char **argv)
     test_undeclared_names_grow_header();
     test_bcf_negative_gt_allele();
     test_record_ids();
+    test_bcf_calc_ac();
     return 0;
 }
