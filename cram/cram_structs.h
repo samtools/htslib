@@ -293,6 +293,23 @@ struct cram_metrics {
 // Hash aux key (XX:i) to cram_metrics
 KHASH_MAP_INIT_INT(m_metrics, cram_metrics*)
 
+/*
+ * Compression metrics for one chain of containers.  Container N always
+ * uses lane N % nlanes and waits for container N-nlanes to finish with it,
+ * so the methods chosen depend only on the input and not on thread timing.
+ */
+// Fixed, whatever the thread count, so output bytes do not depend on -@ N.
+// It also caps the containers encoded at once, so it must not be too small.
+#define CRAM_NLANES 16
+
+typedef struct cram_metric_lane {
+    cram_metrics *m[DS_END];
+    khash_t(m_metrics) *tags_used; // cram_metrics[], per tag types in use.
+    int last_RI_count;             // number of references encoded in last container
+    int busy;                      // in use by a container being encoded
+    int64_t seq_last;              // sequence number of the last container to use it
+} cram_metric_lane;
+
 
 /* Block */
 struct cram_block {
@@ -454,6 +471,8 @@ struct cram_container {
 
     /* Statistics for encoding */
     cram_stats *stats[DS_END];
+    cram_metric_lane *lane;        // compression metrics, set when flushed
+    int64_t seq;                   // container sequence number in this file
 
     khash_t(m_tagmap) *tags_used; // set of tag types in use, for tag encoding map
     int *refs_used;       // array of frequency of ref seq IDs
@@ -806,8 +825,10 @@ struct cram_fd {
 
     // compression level and metrics
     int level;
-    cram_metrics *m[DS_END];
-    khash_t(m_metrics) *tags_used; // cram_metrics[], per tag types in use.
+    cram_metric_lane *lanes;       // see cram_lane_wait()
+    int nlanes;
+    int64_t ctr_seq;               // sequence number of the next container flushed
+    int64_t reset_seq;             // metrics reset from this container onwards
 
     // options
     int decode_md; // Whether to export MD and NM tags
@@ -844,7 +865,6 @@ struct cram_fd {
     off_t curr_position;
     int eof;
     int last_slice;                     // number of recs encoded in last slice
-    int last_RI_count;                  // number of references encoded in last container
     int multi_seq;                      // -1 is auto, 0 is one ref per container, 1 is multi...
     int multi_seq_user;                 // Original user setting (CRAM_OPT_MULTI_SEQ_PER_SLICE)
     int unsorted;
