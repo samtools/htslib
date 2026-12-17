@@ -2317,6 +2317,103 @@ cleanup:
     ks_free(&ks);
 }
 
+static void test_long_cigar_write_and_read_back(void)
+{
+    const char *qname = "read_long_cigar";
+    const size_t n_cigar = 65536;
+    const char *seq = "A";
+    const char *qual = "I";
+    const char *temp_fname = "test/test_long_cigar_write_and_read_back.tmp.bam";
+
+    uint32_t *cigar = malloc(n_cigar * sizeof(uint32_t));
+    VERIFY(cigar != NULL, "failed to allocate memory for long CIGAR test.");
+
+    // 1M followed by 65535D (total ref len = 65536, query len = 1)
+    cigar[0] = (1U << BAM_CIGAR_SHIFT) | BAM_CMATCH;
+    for (size_t i = 1; i < n_cigar; ++i) {
+        cigar[i] = (1U << BAM_CIGAR_SHIFT) | BAM_CDEL;
+    }
+
+    int r;
+    htsFile *writer = NULL, *reader = NULL;
+    sam_hdr_t *w_header = NULL, *r_header = NULL;
+    bam1_t *w_bam = NULL, *r_bam = NULL;
+
+    // open file for writing
+    writer = hts_open(temp_fname, "wb");
+    VERIFY(writer != NULL, "failed to open bam file for writing long CIGAR.");
+
+    // write header
+    w_header = bam_hdr_init();
+    VERIFY(w_header != NULL, "failed to initialize bam header for long CIGAR.");
+    r = sam_hdr_add_line(w_header, "SQ", "SN", "chr1", "LN", "200000", NULL);
+    VERIFY(r == 0, "failed to add SQ header line.");
+    r = sam_hdr_write(writer, w_header);
+    VERIFY(r == 0, "failed to write bam header.");
+
+    // write alignment with > 65535 CIGAR ops
+    w_bam = bam_init1();
+    VERIFY(w_bam != NULL, "failed to initialize BAM struct.");
+    r = bam_set1(w_bam, strlen(qname), qname,
+                 0, 0, 100, 42,
+                 n_cigar, cigar, -1, 0, 0,
+                 1, seq, qual, 0);
+    VERIFY(r >= 0, "call to bam_set1() failed for long CIGAR.");
+    r = sam_write1(writer, w_header, w_bam);
+    VERIFY(r >= 0, "failed to write alignment with long CIGAR.");
+    bam_destroy1(w_bam);
+    w_bam = NULL;
+
+    // close file
+    r = hts_close(writer);
+    writer = NULL;
+    VERIFY(r == 0, "failed to close bam file for writing.");
+    sam_hdr_destroy(w_header);
+    w_header = NULL;
+
+    // open file for reading
+    reader = hts_open(temp_fname, "rb");
+    VERIFY(reader != NULL, "failed to open bam file for reading long CIGAR.");
+
+    // read header
+    r_header = sam_hdr_read(reader);
+    VERIFY(r_header != NULL, "failed to read bam header.");
+
+    // read alignment
+    r_bam = bam_init1();
+    VERIFY(r_bam != NULL, "failed to initialize BAM struct.");
+    r = sam_read1(reader, r_header, r_bam);
+    VERIFY(r >= 0, "failed to read alignment with long CIGAR.");
+    VERIFY(strcmp(bam_get_qname(r_bam), qname) == 0, "long CIGAR qname does not match.");
+    VERIFY(r_bam->core.n_cigar == n_cigar, "long CIGAR n_cigar does not match.");
+    VERIFY(memcmp(bam_get_cigar(r_bam), cigar, n_cigar * sizeof(uint32_t)) == 0, "long CIGAR data does not match.");
+    VERIFY(r_bam->core.l_qseq == 1, "long CIGAR sequence length does not match.");
+    VERIFY(bam_aux_get(r_bam, "CG") == NULL, "CG tag should be removed after conversion to CIGAR.");
+    VERIFY(bam_cigar2rlen(r_bam->core.n_cigar, bam_get_cigar(r_bam)) == 65536, "reference length does not match.");
+
+    r = sam_read1(reader, r_header, r_bam);
+    VERIFY(r < 0, "expected no more alignments.");
+    bam_destroy1(r_bam);
+    r_bam = NULL;
+
+    // close file
+    r = hts_close(reader);
+    reader = NULL;
+    VERIFY(r == 0, "failed to close bam file for reading.");
+    sam_hdr_destroy(r_header);
+    r_header = NULL;
+
+cleanup:
+    free(cigar);
+    if (w_bam) bam_destroy1(w_bam);
+    if (r_bam) bam_destroy1(r_bam);
+    if (w_header) sam_hdr_destroy(w_header);
+    if (r_header) sam_hdr_destroy(r_header);
+    if (writer) hts_close(writer);
+    if (reader) hts_close(reader);
+    remove(temp_fname);
+}
+
 static void test_cigar_api(void)
 {
     uint32_t *buf = NULL;
@@ -2377,6 +2474,7 @@ int main(int argc, char **argv)
     test_bam_set1_validate_cigar();
     test_bam_set1_validate_size_limits();
     test_bam_set1_write_and_read_back();
+    test_long_cigar_write_and_read_back();
     test_cigar_api();
 
     return status;

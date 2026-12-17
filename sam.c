@@ -737,6 +737,13 @@ int bam_tag2cigar(bam1_t *b, int recal_bin, int give_warning)
     memmove(b->data + cigar_st + n_cigar4, b->data + cigar_st + fake_bytes, ori_len - (cigar_st + fake_bytes));
     // copy the real CIGAR to the right place; -fake_bytes for the fake CIGAR
     memcpy(b->data + cigar_st, b->data + (n_cigar4 - fake_bytes) + CG_st + 8, n_cigar4);
+#ifndef HTS_LITTLE_ENDIAN
+    // The CG tag data is little-endian, but the CIGAR array is in host order
+    {
+        uint32_t *cigar = (uint32_t *)(b->data + cigar_st), k;
+        for (k = 0; k < CG_len; k++) ed_swap_4p(&cigar[k]);
+    }
+#endif
     if (ori_len > CG_en) // move data after the CG tag
         memmove(b->data + CG_st + n_cigar4 - fake_bytes, b->data + CG_en + n_cigar4 - fake_bytes, ori_len - CG_en);
     b->l_data -= n_cigar4 + 8; // 8: CGBI (4 bytes) and CGBI length (4)
@@ -910,7 +917,21 @@ int bam_write1(BGZF *fp, const bam1_t *b)
         errno = EOVERFLOW;
         return -1;
     }
-    if (c->n_cigar > 0xffff) block_len += 16; // "16" for "CGBI", 4-byte tag length and 8-byte fake CIGAR
+    hts_pos_t cigreflen = 0;
+    if (c->n_cigar > 0xffff) {
+        block_len += 16; // "16" for "CGBI", 4-byte tag length and 8-byte fake CIGAR
+        // Compute and check before anything is written or swap_data() below
+        // converts the CIGAR to little-endian, so failing leaves b untouched.
+        cigreflen = bam_cigar2rlen(c->n_cigar, bam_get_cigar(b));
+        if (cigreflen >= (1<<28)) {
+            // Length of reference covered is greater than the biggest
+            // CIGAR operation currently allowed.
+            hts_log_error("Record %s with %d CIGAR ops and ref length %"PRIhts_pos
+                          " cannot be written in BAM.  Try writing SAM or CRAM instead.\n",
+                          bam_get_qname(b), c->n_cigar, cigreflen);
+            return -1;
+        }
+    }
     if (c->pos > INT_MAX ||
         c->mpos > INT_MAX ||
         c->isize < INT_MIN || c->isize > INT_MAX) {
@@ -942,16 +963,6 @@ int bam_write1(BGZF *fp, const bam1_t *b)
     } else { // with long CIGAR, insert a fake CIGAR record and move the real CIGAR to the CG:B,I tag
         uint8_t buf[8];
         uint32_t cigar_st, cigar_en, cigar[2];
-        hts_pos_t cigreflen = bam_cigar2rlen(c->n_cigar, bam_get_cigar(b));
-        if (cigreflen >= (1<<28)) {
-            // Length of reference covered is greater than the biggest
-            // CIGAR operation currently allowed.
-            hts_log_error("Record %s with %d CIGAR ops and ref length %"PRIhts_pos
-                          " cannot be written in BAM.  Try writing SAM or CRAM instead.\n",
-                          bam_get_qname(b), c->n_cigar, cigreflen);
-            if (fp->is_be) swap_data(c, b->l_data, b->data, 0);
-            return -1;
-        }
         cigar_st = (uint8_t*)bam_get_cigar(b) - b->data;
         cigar_en = cigar_st + c->n_cigar * 4;
         cigar[0] = (uint32_t)c->l_qseq << 4 | BAM_CSOFT_CLIP;
