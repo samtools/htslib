@@ -963,7 +963,8 @@ int cram_gamma_decode(cram_slice *slice, cram_codec *c, cram_block *in, char *ou
         int val;
         //while (get_bit_MSB(in) == 0) nz++;
         nz = get_zero_bits_MSB(in);
-        if (cram_not_enough_bits(in, nz))
+        /* val is 2^nz plus nz more bits, so nz > 30 overflows it */
+        if (nz < 0 || nz > 30 || cram_not_enough_bits(in, nz))
             return -1;
         val = 1;
         while (nz > 0) {
