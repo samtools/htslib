@@ -1713,6 +1713,34 @@ sub ref_cache_line_ends {
         if ($got ne $expected);
 }
 
+# Check that a request with no HTTP version (so HTTP/0.9) is answered with
+# 505, like the reference-fetching path already does, instead of being
+# built into a response using the unsupported version string.
+sub ref_cache_http_0_9 {
+    my ($port) = @_;
+    my $sock = IO::Socket::INET->new(Proto => 'tcp', PeerHost => 'localhost',
+                                     PeerPort => $port)
+        || die "Couldn't connect to ref-cache on port $port: $!\n";
+    my $resp = '';
+    eval {
+        local $SIG{ALRM} = sub { die "Timed out\n" };
+        alarm(10);
+        $sock->send("GET /hello\r\n\r\n");
+        my $buffer;
+        while (defined($sock->recv($buffer, 65536)) && length($buffer)) {
+            $resp .= $buffer;
+        }
+        alarm(0);
+    };
+    alarm(0);
+    $sock->close();
+    die $@ if ($@ && $@ ne "Timed out\n");
+    my $got = join(' ', $resp =~ m{HTTP/1\.[01] (\d{3}) }g);
+    my $expected = '505';
+    die "ref-cache HTTP/0.9: expected status '$expected', got '$got'\n"
+        if ($got ne $expected);
+}
+
 sub test_ref_cache {
     my ($opts) = @_;
 
@@ -1781,6 +1809,7 @@ sub test_ref_cache {
 
         ref_cache_keep_alive($ports->[0], $$opts{m5_list}->[0]);
         ref_cache_line_ends($ports->[0]);
+        ref_cache_http_0_9($ports->[0]);
 
         my $sam = "ref_cache/ce_m5.sam";
         # Convert SAM to CRAM, getting refs from file
