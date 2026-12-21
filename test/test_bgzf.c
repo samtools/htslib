@@ -1122,6 +1122,195 @@ static int test_close_on_write_error(int nthreads) {
 }
 #endif
 
+typedef struct {
+    unsigned char data[300000];
+    size_t size;
+    int fail_write;
+    int writes;
+    int closes;
+} close_test_output;
+
+typedef struct {
+    hFILE base;
+    close_test_output *output;
+} close_test_hfile;
+
+enum { close_test_prefix = 7 };
+
+static ssize_t close_test_write(hFILE *fp, const void *buf, size_t size) {
+    close_test_output *out = ((close_test_hfile *) fp)->output;
+
+    ++out->writes;
+    if (out->fail_write && out->writes == 2) {
+        errno = EIO;
+        return -1;
+    }
+    if (out->fail_write && out->writes == 1 && size > close_test_prefix)
+        size = close_test_prefix;
+
+    // The sink recovers after EIO so a retry will be visible in the output.
+    if (size > sizeof(out->data) - out->size) {
+        errno = ENOSPC;
+        return -1;
+    }
+    memcpy(out->data + out->size, buf, size);
+    out->size += size;
+    return size;
+}
+
+static int close_test_close(hFILE *fp) {
+    ++((close_test_hfile *) fp)->output->closes;
+    return 0;
+}
+
+static int write_close_test_data(close_test_output *out, int nthreads) {
+    static const char text[] = "Data that is buffered until bgzf_close\n";
+    static const struct hFILE_backend backend = {
+        .write = close_test_write,
+        .close = close_test_close,
+    };
+    hFILE *hf = hfile_init(sizeof(close_test_hfile), "w", 131072);
+    if (!hf)
+        return -2;
+    ((close_test_hfile *) hf)->output = out;
+    hf->backend = &backend;
+    BGZF *bgz = bgzf_hopen(hf, "w");
+    if (!bgz) {
+        hclose_abruptly(hf);
+        return -2;
+    }
+    if ((nthreads > 0 && bgzf_mt(bgz, nthreads, 64) < 0)
+        || bgzf_write(bgz, text, sizeof(text) - 1) != sizeof(text) - 1) {
+        bgzf_close(bgz);
+        return -2;
+    }
+    return bgzf_close(bgz);
+}
+
+static int test_close_on_partial_write(int nthreads) {
+    static close_test_output normal, fault;
+    memset(&normal, 0, sizeof(normal));
+    memset(&fault, 0, sizeof(fault));
+    fault.fail_write = 1;
+    enum htsLogLevel lvl = hts_get_log_level();
+    int normal_ret = write_close_test_data(&normal, nthreads);
+    hts_set_log_level(HTS_LOG_OFF);
+    int fault_ret = write_close_test_data(&fault, nthreads);
+    hts_set_log_level(lvl);
+
+    if (normal_ret != 0 || normal.size <= close_test_prefix
+        || normal.writes != 1 || normal.closes != 1
+        || fault_ret != -1 || fault.writes != 2 || fault.closes != 1
+        || fault.size != close_test_prefix
+        || memcmp(fault.data, normal.data, close_test_prefix) != 0) {
+        fprintf(stderr, "%s (%d threads): normal rc=%d, %zu bytes, "
+                "%d writes, %d closes; fault rc=%d, %zu bytes, %d writes, "
+                "%d closes (expected -1, %d bytes, 2 writes, 1 close)\n",
+                __func__, nthreads, normal_ret, normal.size, normal.writes,
+                normal.closes, fault_ret, fault.size, fault.writes,
+                fault.closes, close_test_prefix);
+        return -1;
+    }
+    return 0;
+}
+
+static int test_close_after_earlier_io_error(void) {
+    static close_test_output normal, fault;
+    static const struct hFILE_backend backend = {
+        .write = close_test_write,
+        .close = close_test_close,
+    };
+    static unsigned char data[200000];
+    unsigned state = 0x12345678;
+    for (size_t i = 0; i < sizeof(data); i++) {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        data[i] = state;
+    }
+
+    fault.fail_write = 1;
+    hFILE *hf = hfile_init(sizeof(close_test_hfile), "w", 131072);
+    if (!hf) return -1;
+    ((close_test_hfile *) hf)->output = &normal;
+    hf->backend = &backend;
+    BGZF *bgz = bgzf_hopen(hf, "w");
+    if (!bgz) { hclose_abruptly(hf); return -1; }
+    ssize_t normal_write = bgzf_write(bgz, data, sizeof(data));
+    int normal_close = bgzf_close(bgz);
+
+    hf = hfile_init(sizeof(close_test_hfile), "w", 131072);
+    if (!hf) return -1;
+    ((close_test_hfile *) hf)->output = &fault;
+    hf->backend = &backend;
+    bgz = bgzf_hopen(hf, "w");
+    if (!bgz) { hclose_abruptly(hf); return -1; }
+    enum htsLogLevel lvl = hts_get_log_level();
+    hts_set_log_level(HTS_LOG_OFF);
+    ssize_t fault_write = bgzf_write(bgz, data, sizeof(data));
+    int fault_close = bgzf_close(bgz);
+    hts_set_log_level(lvl);
+
+    if (normal_write != sizeof(data) || normal_close != 0
+        || normal.size <= 131072 || normal.closes != 1
+        || fault_write >= 0 || fault_close != -1
+        || fault.writes != 2 || fault.closes != 1
+        || fault.size != close_test_prefix
+        || memcmp(fault.data, normal.data, close_test_prefix) != 0) {
+        fprintf(stderr, "%s : normal write %zd close %d, fault write %zd "
+                "close %d, %zu bytes, %d writes, %d closes\n",
+                __func__, normal_write, normal_close, fault_write,
+                fault_close, fault.size, fault.writes, fault.closes);
+        return -1;
+    }
+    return 0;
+}
+
+static int write_uncompressed_flush_test(close_test_output *out,
+                                         int *flush_ret) {
+    static const char text[] = "Uncompressed output buffered before a failed flush\n";
+    static const struct hFILE_backend backend = {
+        .write = close_test_write,
+        .close = close_test_close,
+    };
+    hFILE *hf = hfile_init(sizeof(close_test_hfile), "w", 131072);
+    if (!hf) return -2;
+    ((close_test_hfile *) hf)->output = out;
+    hf->backend = &backend;
+    BGZF *bgz = bgzf_hopen(hf, "wu");
+    if (!bgz) { hclose_abruptly(hf); return -2; }
+    if (bgzf_write(bgz, text, sizeof(text) - 1) != sizeof(text) - 1) {
+        bgzf_close(bgz);
+        return -2;
+    }
+    *flush_ret = bgzf_flush(bgz);
+    return bgzf_close(bgz);
+}
+
+static int test_close_after_uncompressed_flush_error(void) {
+    static close_test_output normal, fault;
+    fault.fail_write = 1;
+    int normal_flush = -2, fault_flush = -2;
+    int normal_close = write_uncompressed_flush_test(&normal, &normal_flush);
+    enum htsLogLevel lvl = hts_get_log_level();
+    hts_set_log_level(HTS_LOG_OFF);
+    int fault_close = write_uncompressed_flush_test(&fault, &fault_flush);
+    hts_set_log_level(lvl);
+
+    if (normal_flush != 0 || normal_close != 0 || normal.writes != 1
+        || normal.closes != 1 || normal.size <= close_test_prefix
+        || fault_flush != -1 || fault_close != -1 || fault.writes != 2
+        || fault.closes != 1 || fault.size != close_test_prefix
+        || memcmp(fault.data, normal.data, close_test_prefix) != 0) {
+        fprintf(stderr, "%s: normal flush %d close %d, fault flush %d "
+                "close %d, %zu bytes, %d writes, %d closes\n",
+                __func__, normal_flush, normal_close, fault_flush,
+                fault_close, fault.size, fault.writes, fault.closes);
+        return -1;
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     Files f = { NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0 };
     int retval = EXIT_FAILURE;
@@ -1212,6 +1401,11 @@ int main(int argc, char **argv) {
     if (test_close_on_write_error(1) != 0) goto out;
     if (test_close_on_write_error(2) != 0) goto out;
 #endif
+    for (int nthreads = 0; nthreads <= 2; nthreads++) {
+        if (test_close_on_partial_write(nthreads) != 0) goto out;
+    }
+    if (test_close_after_earlier_io_error() != 0) goto out;
+    if (test_close_after_uncompressed_flush_error() != 0) goto out;
 
     retval = EXIT_SUCCESS;
 
