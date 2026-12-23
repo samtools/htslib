@@ -71,6 +71,7 @@ int bcf_calc_ac(const bcf_hdr_t *header, bcf1_t *line, int *ac, int which)
                 for (i=0; i<ac_len; i++)        \
                 {                               \
                     type_t val = convert(ac_ptr + i * sizeof(type_t)); \
+                    if ( val<0 ) return bcf_calc_ac(header, line, ac, which&~BCF_UN_INFO); /* missing AC, use genotypes */ \
                     ac[i+1] = val;             \
                     nac += val;                \
                 }                               \
