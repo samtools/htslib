@@ -1402,6 +1402,57 @@ static void test_record_ids(void)
     bcf_hdr_destroy(hdr);
 }
 
+// A missing INFO/AC value is not an allele count.  bcf_calc_ac() has to
+// count the alleles from the genotypes instead, or fail if it may not.
+static void test_bcf_calc_ac(void)
+{
+    char header[] = "##fileformat=VCFv4.2\n"
+        "##contig=<ID=1>\n"
+        "##INFO=<ID=AN,Number=1,Type=Integer,Description=\"Allele number\">\n"
+        "##INFO=<ID=AC,Number=A,Type=Integer,Description=\"Allele count\">\n"
+        "##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype\">\n"
+        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tAAA\tBBB\n";
+    const struct {
+        const char *line;
+        int which, ret, ac[3];
+    } tests[] = {
+        // Complete INFO/AN,AC values are used as they are
+        { "1\t100\t.\tA\tC,G\t.\t.\tAN=9;AC=4,2\tGT\t0/1\t1/2",
+          BCF_UN_INFO|BCF_UN_FMT, 1, { 3, 4, 2 } },
+        // Missing INFO/AC values stored as int8 and as int16
+        { "1\t100\t.\tA\tC,G\t.\t.\tAN=9;AC=4,.\tGT\t0/1\t1/2",
+          BCF_UN_INFO|BCF_UN_FMT, 1, { 1, 2, 1 } },
+        { "1\t100\t.\tA\tC,G\t.\t.\tAN=900;AC=400,.\tGT\t0/1\t1/2",
+          BCF_UN_INFO|BCF_UN_FMT, 1, { 1, 2, 1 } },
+        // No permission to use the genotypes
+        { "1\t100\t.\tA\tC,G\t.\t.\tAN=9;AC=4,.\tGT\t0/1\t1/2",
+          BCF_UN_INFO, 0, { 0, 0, 0 } },
+    };
+    kstring_t kstr = KS_INITIALIZE;
+    bcf_hdr_t *hdr = bcf_hdr_init("r");
+    bcf1_t *rec = bcf_init();
+    int i, ret, ac[3], ntests = sizeof(tests)/sizeof(tests[0]);
+
+    if (!hdr || !rec) error("Out of memory");
+    if (bcf_hdr_parse(hdr, header) < 0) error("Couldn't parse header");
+
+    for (i = 0; i < ntests; i++) {
+        check0(read_vcf_line(tests[i].line, hdr, rec, &kstr));
+        ret = bcf_calc_ac(hdr, rec, ac, tests[i].which);
+        if (ret != tests[i].ret)
+            error("bcf_calc_ac() test %d returned %d, expected %d",
+                  i, ret, tests[i].ret);
+        if (ret && memcmp(ac, tests[i].ac, sizeof(ac)) != 0)
+            error("bcf_calc_ac() test %d counted %d,%d,%d, expected %d,%d,%d",
+                  i, ac[0], ac[1], ac[2],
+                  tests[i].ac[0], tests[i].ac[1], tests[i].ac[2]);
+    }
+
+    bcf_destroy(rec);
+    bcf_hdr_destroy(hdr);
+    ks_free(&kstr);
+}
+
 int main(int argc, char **argv)
 {
     char *fname = argc>1 ? argv[1] : "rmme.bcf";
@@ -1427,5 +1478,6 @@ int main(int argc, char **argv)
     test_undeclared_names_grow_header();
     test_bcf_negative_gt_allele();
     test_record_ids();
+    test_bcf_calc_ac();
     return 0;
 }
