@@ -4551,33 +4551,36 @@ int fastq_format1(fastq_state *x, const bam1_t *b, kstring_t *str)
     }
 
     if (ks_resize(str, str->l + 1 + len+1 + 2 + len+1 + 1) < 0) return -1;
-    e |= kputc_('\n', str) < 0;
+
+    // The above allocated enough for everything from here on
+    char *cp = str->s + str->l;
+    *cp++ = '\n';
 
     // Seq line
     seq = bam_get_seq(b);
-    if (flag & BAM_FREVERSE)
+    if (flag & BAM_FREVERSE) {
         for (i = len-1; i >= 0; i--)
-            e |= kputc_("!TGKCYSBAWRDMHVN"[bam_seqi(seq, i)], str) < 0;
-    else
-        for (i = 0; i < len; i++)
-            e |= kputc_(seq_nt16_str[bam_seqi(seq, i)], str) < 0;
-
+            *cp++ = "!TGKCYSBAWRDMHVN"[bam_seqi(seq, i)];
+    } else {
+        nibble2base(seq, cp, len);
+        cp += len;
+    }
 
     // Qual line
     if (x->nprefix == '@') {
-        e |= kputsn("\n+\n", 3, str) < 0;
+        memcpy(cp, "\n+\n", 3);
+        cp += 3;
         qual = bam_get_qual(b);
         if (qual[0] == 0xff)
-            for (i = 0; i < len; i++)
-                e |= kputc_('B', str) < 0;
+            memset(cp, 'B', len);
         else if (flag & BAM_FREVERSE)
-            for (i = len-1; i >= 0; i--)
-                e |= kputc_(33 + qual[i], str) < 0;
-        else
             for (i = 0; i < len; i++)
-                e |= kputc_(33 + qual[i], str) < 0;
-
+                cp[i] = 33 + qual[len-1-i];
+        else
+            add33((uint8_t *)cp, qual, len);
+        cp += len;
     }
+    str->l = cp - str->s;
     e |= kputc('\n', str) < 0;
 
     return e ? -1 : str->l;
