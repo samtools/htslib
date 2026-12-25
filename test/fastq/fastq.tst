@@ -94,6 +94,10 @@ P UMI.sam $tview -i fastq_umi=RX UMI.fq
 P minimal.fq $tview -f minimal.sam
 P minimal.fa $tview -F minimal.sam
 
+# All base codes on both strands, with a range of lengths
+P bases.fq $tview -f bases.sam
+P bases.fa $tview -F bases.sam
+
 # Single file with unpaired data plus aux tags
 P single.fq $tview -f -o fastq_aux single_aux.sam
 P single.fa $tview -F -o fastq_aux single_aux.sam
