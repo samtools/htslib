@@ -327,7 +327,8 @@ int tbx_parse1(const tbx_conf_t *conf, size_t len, char *line, tbx_intv_t *intv)
         tmp += intv->beg;
         intv->end = intv->end < tmp ? tmp : intv->end;
 
-        //NOTE: 'end' calculation be in sync with end/rlen in vcf.c:get_rlen
+        //NOTE: 'end' calculation be in sync with end/rlen in vcf.c:get_rlen and
+        //vcf.c:vcf_rlen_max_unpack, see the comment at vcf.c:get_rlen
     }
     if (intv->ss == 0 || intv->se == 0 || intv->beg < 0 || intv->end < 0) return -1;
     return 0;

@@ -99,7 +99,11 @@ typedef enum
     BCF_SR_PAIR_LOGIC,          // combination of the PAIR_* values above
     BCF_SR_ALLOW_NO_IDX,        // allow to proceed even if required index is not present (at the user's risk)
     BCF_SR_REGIONS_OVERLAP,     // include overlapping records with POS outside the regions: 0=no, 1=VCF line overlap, 2=true variant overlap [1]
-    BCF_SR_TARGETS_OVERLAP      // include overlapping records with POS outside the targets: 0=no, 1=VCF line overlap, 2=true variant overlap [0]
+    BCF_SR_TARGETS_OVERLAP,     // include overlapping records with POS outside the targets: 0=no, 1=VCF line overlap, 2=true variant overlap [0]
+    BCF_SR_AUTO_RLEN            // add BCF_UN_RLEN to max_unpack when regions or targets overlap requires rlen: 0=no, 1=yes [1].
+                                // With 0, the caller decides by setting BCF_UN_RLEN in max_unpack. Without it, rlen of
+                                // records skipping INFO or FORMAT ignores END, SVLEN and LEN, and overlapping records may be missed.
+                                // Like max_unpack, set before the first bcf_sr_next_line() call
 }
 bcf_sr_opt_t;
 
@@ -184,7 +188,8 @@ typedef struct bcf_srs_t
                             // calls. Therefore, each reader can be initialized with different
                             // filters.
     int require_index;  // Some tools do not need random access
-    int max_unpack;     // When reading VCFs and knowing some fields will not be needed, boost performance of vcf_parse1
+    int max_unpack;     // When reading VCFs and knowing some fields will not be needed, boost performance of vcf_parse1.
+                        // BCF_UN_RLEN is added automatically when needed (e.g. --targets-overlap 1|2), unless BCF_SR_AUTO_RLEN is disabled; see bcf_sr_set_opt()
     int *has_line;      // Corresponds to return value of bcf_sr_next_line but is not limited by sizeof(int). Use bcf_sr_has_line macro to query.
     bcf_sr_error errnum;
 

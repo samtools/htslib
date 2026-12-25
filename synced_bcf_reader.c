@@ -74,6 +74,7 @@ typedef struct
 {
     sr_sort_t sort;
     int regions_overlap, targets_overlap;
+    int auto_rlen;              // see BCF_SR_AUTO_RLEN
     int *closefile;             // close htsfile with sync reader close or not
 
     // Storage for first region in the next chromosome,
@@ -157,6 +158,12 @@ int bcf_sr_set_opt(bcf_srs_t *readers, bcf_sr_opt_t opt, ...)
             va_start(args, opt);
             BCF_SR_AUX(readers)->targets_overlap = va_arg(args, int);
             if ( readers->targets ) readers->targets->overlap = BCF_SR_AUX(readers)->targets_overlap;
+            return 0;
+
+        case BCF_SR_AUTO_RLEN:
+            va_start(args, opt);
+            BCF_SR_AUX(readers)->auto_rlen = va_arg(args, int);
+            va_end(args);
             return 0;
 
         default:
@@ -524,6 +531,7 @@ bcf_srs_t *bcf_sr_init(void)
 
     bcf_sr_set_opt(files,BCF_SR_REGIONS_OVERLAP,1);
     bcf_sr_set_opt(files,BCF_SR_TARGETS_OVERLAP,0);
+    bcf_sr_set_opt(files,BCF_SR_AUTO_RLEN,1);
     return files;
 }
 
@@ -1007,6 +1015,11 @@ static int reader_fill_buffer(bcf_srs_t *files, int reader_idx)
 
     // Fill the buffer with records starting at the same position
     int i, ret = 0;
+    int max_unpack = files->max_unpack;
+    if ( max_unpack && BCF_SR_AUX(files)->auto_rlen &&
+         ((files->regions && BCF_SR_AUX(files)->regions_overlap) ||
+          (files->targets && BCF_SR_AUX(files)->targets_overlap)) )
+        max_unpack |= BCF_UN_RLEN;  // rlen is needed for the overlap
     bcf_sr_error err = bcf_sr_ok;
     while (1)
     {
@@ -1027,7 +1040,7 @@ static int reader_fill_buffer(bcf_srs_t *files, int reader_idx)
                 reader->buffer[reader->mbuffer-i] = bcf_init1();
                 if (!reader->buffer[reader->mbuffer-i])
                     break;
-                reader->buffer[reader->mbuffer-i]->max_unpack = files->max_unpack;
+                reader->buffer[reader->mbuffer-i]->max_unpack = max_unpack;
                 reader->buffer[reader->mbuffer-i]->pos = -1;    // for rare cases when VCF starts from 1
             }
             if (i > 0)

@@ -4333,6 +4333,67 @@ static int vcf_parse_info(kstring_t *str, const bcf_hdr_t *h, bcf1_t *v, char *p
     return -1;
 }
 
+// Is the key at p, followed by '=', delim or the end at e?
+static inline int vcf_is_key(const char *p, const char *e, char delim, const char *key, size_t len)
+{
+    return (size_t)(e - p) >= len && !memcmp(p, key, len) &&
+        (p + len == e || p[len] == '=' || p[len] == delim);
+}
+
+// With max_unpack below BCF_UN_FMT, vcf_parse() skips INFO or FORMAT, but rlen depends on
+// INFO/END, on INFO/SVLEN with alleles whose SVLEN spans REF (see svlen_on_ref_for_vcf_alt())
+// and on FORMAT/LEN with <*> or <NON_REF> alleles, as in get_rlen(). Used when BCF_UN_RLEN
+// is set, this returns max_unpack raised so that the fields get parsed if present.
+// max_unpack is the parse level, without BCF_UN_RLEN; alt is the NUL-terminated ALT
+// column and [p,e) the rest of the line.
+// The fields and conditions must be kept in sync with get_rlen() and tbx.c:tbx_parse1(),
+// see the comment at get_rlen().
+static int vcf_rlen_max_unpack(int max_unpack, const char *alt, const char *p, const char *e)
+{
+    const char *info_end, *fmt_end, *a;
+    int i, use_svlen = 0, gvcf = 0;
+    for (a = alt; *a; a++) {
+        size_t len = strcspn(a, ",");
+        if (svlen_on_ref_for_vcf_alt(a, len))
+            use_svlen = 1;
+        else if ((len == 3 && !memcmp(a, "<*>", 3)) || (len == 9 && !memcmp(a, "<NON_REF>", 9)))
+            gvcf = 1;
+        a += len;
+        if (!*a) break;
+    }
+    // INFO is parsed anyway; without <*> or <NON_REF>, FORMAT/LEN or other tags do not affect rlen
+    if (max_unpack >= BCF_UN_INFO && !gvcf)
+        return max_unpack;
+
+    for (i = 0; i < 2; i++) {  // skip QUAL and FILTER
+        if (!(p = memchr(p, '\t', e - p)))
+            return max_unpack;  // no INFO, malformed lines are left for vcf_parse() to report
+        p++;
+    }
+    if (!(info_end = memchr(p, '\t', e - p))) info_end = e;
+    if (max_unpack < BCF_UN_INFO) {
+        const char *k = p;
+        while (k) {
+            if (vcf_is_key(k, info_end, ';', "END", 3) ||
+                (use_svlen && vcf_is_key(k, info_end, ';', "SVLEN", 5))) {
+                max_unpack |= BCF_UN_INFO;
+                break;
+            }
+            if ((k = memchr(k, ';', info_end - k)) != NULL) k++;
+        }
+    }
+
+    if (info_end == e || !gvcf)
+        return max_unpack;
+    p = info_end + 1;  // FORMAT
+    if (!(fmt_end = memchr(p, '\t', e - p))) fmt_end = e;
+    while (p) {
+        if (vcf_is_key(p, fmt_end, ':', "LEN", 3)) return max_unpack | BCF_UN_FMT;
+        if ((p = memchr(p, ':', fmt_end - p)) != NULL) p++;
+    }
+    return max_unpack;
+}
+
 int vcf_parse(kstring_t *s, const bcf_hdr_t *h, bcf1_t *v)
 {
     int ret = -2, overflow = 0, nomem = 0;
@@ -4456,6 +4517,13 @@ int vcf_parse(kstring_t *s, const bcf_hdr_t *h, bcf1_t *v)
         goto err;
     v->n_allele = n_allele;
 
+    // Parse up to the highest BCF_UN_* level set in max_unpack, all if none. Other bits,
+    // such as BCF_UN_RLEN, are flags rather than levels and are masked out.
+    int max_unpack = v->max_unpack & BCF_UN_ALL;
+    if (!max_unpack) max_unpack = BCF_UN_ALL;
+    if ((v->max_unpack & BCF_UN_RLEN) && max_unpack < BCF_UN_FMT && q < s->s + s->l)  // ALT not last
+        max_unpack = vcf_rlen_max_unpack(max_unpack, p, q + 1, s->s + s->l);
+
     // QUAL
     if (!(p = kstrtok(0, 0, &aux)))
         goto err;
@@ -4463,7 +4531,7 @@ int vcf_parse(kstring_t *s, const bcf_hdr_t *h, bcf1_t *v)
 
     if (NOT_DOT(p)) v->qual = atof(p);
     else bcf_float_set_missing(v->qual);
-    if ( v->max_unpack && !(v->max_unpack>>1) ) goto end; // BCF_UN_STR
+    if ( max_unpack < BCF_UN_FLT ) goto end; // BCF_UN_STR
 
     // FILTER
     if (!(p = kstrtok(0, 0, &aux)))
@@ -4475,7 +4543,7 @@ int vcf_parse(kstring_t *s, const bcf_hdr_t *h, bcf1_t *v)
             goto err;
         }
     } else nomem |= bcf_enc_vint(str, 0, 0, -1) < 0;
-    if ( v->max_unpack && !(v->max_unpack>>2) ) goto end; // BCF_UN_FLT
+    if ( max_unpack < BCF_UN_INFO ) goto end; // BCF_UN_FLT
 
     // INFO
     if (!(p = kstrtok(0, 0, &aux)))
@@ -4487,7 +4555,7 @@ int vcf_parse(kstring_t *s, const bcf_hdr_t *h, bcf1_t *v)
             goto err;
         }
     }
-    if ( v->max_unpack && !(v->max_unpack>>3) ) goto end;
+    if ( max_unpack < BCF_UN_FMT ) goto end; // BCF_UN_INFO
 
     // FORMAT; optional
     p = kstrtok(0, 0, &aux);
@@ -7025,6 +7093,17 @@ int bcf_format_gt_v2(const bcf_hdr_t *hdr, bcf_fmt_t *fmt, int isample, kstring_
  *  Ideally pos & version be set appropriately before any info/format field
  *  update to have proper rlen calculation.
  *  As version is not kept properly updated in practice, it is ignored in calcs.
+ *
+ *  The end of a VCF record is worked out in three places, which must use the
+ *  same fields under the same conditions:
+ *    - get_rlen(), here
+ *    - vcf_rlen_max_unpack() in this file, which decides what vcf_parse() must
+ *      parse for get_rlen() when max_unpack would skip INFO or FORMAT
+ *    - tbx_parse1() in tbx.c, which finds the end when indexing VCF text
+ *  The fields are: length of REF; INFO/END; INFO/SVLEN of ALT alleles for which
+ *  svlen_on_ref_for_vcf_alt() is true; FORMAT/LEN when ALT has <*> or <NON_REF>.
+ *  When adding a field, update all three and add a record using it to
+ *  test/bcf-sr/rlen.vcf, which checks that rlen does not depend on max_unpack.
  */
 static int64_t get_rlen(const bcf_hdr_t *h, bcf1_t *v)
 {
@@ -7257,7 +7336,7 @@ static int64_t get_rlen(const bcf_hdr_t *h, bcf1_t *v)
             end < end_fmtlen ? end_fmtlen : end;
     len = hpos - v->pos;
 
-    //NOTE: 'end' calculation be in sync with tbx.c:tbx_parse1
+    //NOTE: 'end' calculation be in sync with tbx.c:tbx_parse1 and vcf_rlen_max_unpack, see above
 
     /* rlen to be calculated based on version, END, SVLEN, fmt LEN, ref len.
     Relevance of these fields vary across different vcf versions.
