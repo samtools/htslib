@@ -1300,6 +1300,20 @@ sub test_bcf_sr_no_index {
     test_cmd($opts, out => "bcf-sr/merge.noidx.abc.expected.out",
              cmd => "$$opts{path}/test-bcf-sr --no-index -p all --args $vcfdir/merge.noidx.a.vcf $vcfdir/merge.noidx.b.vcf $vcfdir/merge.noidx.c.vcf 2> $$opts{tmp}/no_index_1.err");
 
+    # rlen set from INFO/END, INFO/SVLEN and FORMAT/LEN must not depend on max_unpack;
+    # the overlap requires rlen, so BCF_UN_RLEN (16) is added if not set by the caller
+    foreach my $max_unpack (1, 3, 7, 1|16, 7|16) {
+        foreach my $overlap ('record', 'variant') {
+            test_cmd($opts, out => "bcf-sr/rlen.out",
+                     cmd => "$$opts{path}/test-bcf-sr --no-index --max-unpack $max_unpack -t chr1:200 --targets-overlap $overlap --args $vcfdir/rlen.vcf");
+        }
+    }
+    # with BCF_SR_AUTO_RLEN off, the caller decides by setting BCF_UN_RLEN or not
+    foreach my $max_unpack (1, 3, 1|16, 7|16) {
+        test_cmd($opts, out => ($max_unpack & 16) ? "bcf-sr/rlen.out" : "bcf-sr/rlen.no-rlen.out",
+                 cmd => "$$opts{path}/test-bcf-sr --no-index --no-auto-rlen --max-unpack $max_unpack -t chr1:200 --targets-overlap record --args $vcfdir/rlen.vcf");
+    }
+
     # Check bad input detection
 
     my @bad_file_tests = (["out-of-order header",

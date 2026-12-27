@@ -58,6 +58,8 @@ void HTS_NORETURN usage(int exit_code)
     fprintf(stderr, "       test-bcf-sr [OPTIONS] --args file1.bcf [...]\n");
     fprintf(stderr, "Options:\n");
     fprintf(stderr, "       --args                   pass filenames directly in argument list\n");
+    fprintf(stderr, "       --max-unpack <int>       set bcf_srs_t.max_unpack, BCF_UN_* flags\n");
+    fprintf(stderr, "       --no-auto-rlen           set BCF_SR_AUTO_RLEN to 0\n");
     fprintf(stderr, "       --no-index               allow streaming\n");
     fprintf(stderr, "   -o, --output <file>          output file (stdout if not set)\n");
     fprintf(stderr, "   -O, --output-fmt <fmt>       fmt: vcf,bcf,summary\n");
@@ -146,12 +148,14 @@ int main(int argc, char *argv[])
         {"args",no_argument,NULL,1001},
         {"regions-overlap",required_argument,NULL,1002},
         {"targets-overlap",required_argument,NULL,1003},
+        {"max-unpack",required_argument,NULL,1004},
+        {"no-auto-rlen",no_argument,NULL,1005},
         {"usefptr",no_argument,NULL,'u'},
         {NULL,0,NULL,0}
     };
 
     int c, pair = 0, use_index = 1, use_fofn = 1, usefptr = 0;
-    int regions_overlap = 1, targets_overlap = 0;
+    int regions_overlap = 1, targets_overlap = 0, max_unpack = 0, auto_rlen = 1;
     enum htsExactFormat out_fmt = text_format; // for original pos + alleles
     const char *out_fn = NULL, *regions = NULL, *targets = NULL;
     htsFile **htsfp = NULL;
@@ -205,6 +209,12 @@ int main(int argc, char *argv[])
                 if (targets_overlap < 0)
                     error("Bad overlap option \"%s\"\n", optarg);
                 break;
+            case 1004:
+                max_unpack = atoi(optarg);
+                break;
+            case 1005:
+                auto_rlen = 0;
+                break;
             case 'u':
                 usefptr = 1;    //use htsfile interface instead of fname i/f
                 break;
@@ -228,9 +238,11 @@ int main(int argc, char *argv[])
 
     bcf_srs_t *sr = bcf_sr_init();
     if (!sr) error("bcf_sr_init() failed\n");
+    sr->max_unpack = max_unpack;
     bcf_sr_set_opt(sr, BCF_SR_PAIR_LOGIC, pair);
     bcf_sr_set_opt(sr, BCF_SR_REGIONS_OVERLAP, regions_overlap);
     bcf_sr_set_opt(sr, BCF_SR_TARGETS_OVERLAP, targets_overlap);
+    bcf_sr_set_opt(sr, BCF_SR_AUTO_RLEN, auto_rlen);
     if (use_index) {
         bcf_sr_set_opt(sr, BCF_SR_REQUIRE_IDX);
     } else {
