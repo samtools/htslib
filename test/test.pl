@@ -1713,6 +1713,57 @@ sub ref_cache_line_ends {
         if ($got ne $expected);
 }
 
+# ref-cache looks for an already-running server on its port before starting.
+# Answer that probe in two parts, so the reply needs more than one read(),
+# and check the server still exits cleanly instead of running off the end of
+# the buffer it reads into (do_read_all() in ref_cache/misc.h).
+sub ref_cache_startup_probe {
+    my ($opts, $dir, $port) = @_;
+    my $listen = IO::Socket::INET->new(Proto => 'tcp', LocalHost => '0.0.0.0',
+                                       LocalPort => $port, Listen => 5,
+                                       ReuseAddr => 1)
+        || die "Couldn't listen on port $port: $!\n";
+    my $pid = fork();
+    if (!defined($pid)) {
+        $listen->close();
+        die "Couldn't fork: $!";
+    }
+    if ($pid == 0) {
+        setpgrp(0, 0);
+        $listen->close();
+        exec($$opts{ref_cache}, '-d', $dir, '-U', '-p', $port)
+            || die "Couldn't exec $$opts{ref_cache} $!\n";
+    }
+    my $status;
+    eval {
+        local $SIG{ALRM} = sub { die "Timed out\n" };
+        alarm(20);
+        my $sock = $listen->accept()
+            || die "Couldn't accept connection on port $port: $!\n";
+        my $buffer;
+        defined($sock->recv($buffer, 1024))
+            || die "Couldn't read request on port $port: $!\n";
+        # First part is 219 bytes, so 37 of the 256-byte buffer are still
+        # free when the rest turns up.
+        $sock->send("HTTP/1.0 200 OK\r\n" . ('X' x 200) . "\r\n");
+        select(undef, undef, undef, 0.2);
+        $sock->send(('Y' x 300) . "\r\n");
+        $sock->close();
+        waitpid($pid, 0);
+        $status = $?;
+        alarm(0);
+    };
+    my $err = $@;
+    alarm(0);
+    $listen->close();
+    if ($err) {
+        kill('TERM', -$pid);
+        waitpid($pid, 0);
+        die $err;
+    }
+    die "ref-cache start-up probe: exit status $status\n" if ($status != 0);
+}
+
 sub test_ref_cache {
     my ($opts) = @_;
 
@@ -1745,10 +1796,12 @@ sub test_ref_cache {
             $m5_dir  = $$opts{m5_dir};
         }
 
-        $ports = get_free_ports(2);
-        if (@$ports < 2) {
-            die "Couldn't get two free ports\n";
+        $ports = get_free_ports(3);
+        if (@$ports < 3) {
+            die "Couldn't get three free ports\n";
         }
+
+        ref_cache_startup_probe($opts, $m5_dir2, $ports->[2]);
 
         $pid1 = fork();
         if (!defined($pid1)) {
