@@ -145,7 +145,7 @@ typedef struct bgzf_mtaux_t {
     int hit_eof;  // r/w entirely within main thread
 
     // Message passing to the reader thread; eg seek requests
-    int errcode;
+    int errcode; // Reader: errno. Writer: sticky BGZF_ERR_* bits.
     uint64_t block_address;
     int eof;
     pthread_mutex_t command_m; // Set whenever fp is being updated
@@ -1370,9 +1370,16 @@ static void *bgzf_encode_func(void *arg) {
     bgzf_job *j = (bgzf_job *)arg;
 
     j->comp_len = BGZF_MAX_BLOCK_SIZE;
+#ifdef BGZF_TEST_COMPRESS
+    extern int bgzf_test_compress(void *, size_t *, const void *, size_t, int);
+    int ret = bgzf_test_compress(j->comp_data, &j->comp_len,
+                                 j->uncomp_data, j->uncomp_len,
+                                 j->fp->compress_level);
+#else
     int ret = bgzf_compress(j->comp_data, &j->comp_len,
                             j->uncomp_data, j->uncomp_len,
                             j->fp->compress_level);
+#endif
     if (ret != 0)
         j->errcode |= BGZF_ERR_ZLIB;
 
@@ -1442,7 +1449,12 @@ static void *bgzf_mt_writer(void *vp) {
     if (fp->idx_build_otf) {
         fp->idx->moffs = fp->idx->noffs = 1;
         fp->idx->offs = (bgzidx1_t*) calloc(fp->idx->moffs, sizeof(bgzidx1_t));
-        if (!fp->idx->offs) goto err;
+        if (!fp->idx->offs) {
+            pthread_mutex_lock(&mt->job_pool_m);
+            mt->errcode = BGZF_ERR_IO;
+            pthread_mutex_unlock(&mt->job_pool_m);
+            goto err;
+        }
     }
 
     // Iterates until result queue is shutdown, where it returns NULL.
@@ -1450,9 +1462,13 @@ static void *bgzf_mt_writer(void *vp) {
         bgzf_job *j = (bgzf_job *)hts_tpool_result_data(r);
         assert(j);
 
+        // A failed compression job has no valid block to write or index.
+        if (j->errcode)
+            goto err_result;
+
         if (fp->idx_build_otf) {
             if (bgzf_index_grow(fp->idx) < 0)
-                goto err;
+                goto err_result;
 
             fp->idx->offs[ fp->idx->noffs ].uaddr = fp->idx->offs[ fp->idx->noffs-1 ].uaddr + j->uncomp_len;
             fp->idx->offs[ fp->idx->noffs ].caddr = fp->idx->offs[ fp->idx->noffs-1 ].caddr + j->comp_len;
@@ -1461,10 +1477,10 @@ static void *bgzf_mt_writer(void *vp) {
 
         // Flush any cached hts_idx_push calls
         if (bgzf_idx_flush(fp, j->uncomp_len, j->comp_len) < 0)
-            goto err;
+            goto err_result;
 
         if (hwrite(fp->fp, j->comp_data, j->comp_len) != j->comp_len)
-            goto err;
+            goto err_result;
 
         // Update our local block_address.  Cannot be fp->block_address due to no
         // locking in bgzf_tell.
@@ -1483,7 +1499,7 @@ static void *bgzf_mt_writer(void *vp) {
          */
         if (++mt->flush_pending % 512 == 0)
             if (hflush(fp->fp) != 0)
-                goto err;
+                goto err_result;
 
 
         hts_tpool_delete_result(r, 0);
@@ -1493,6 +1509,17 @@ static void *bgzf_mt_writer(void *vp) {
         pool_free(mt->job_pool, j);
         mt->jobs_pending--;
         pthread_mutex_unlock(&mt->job_pool_m);
+        continue;
+
+    err_result:
+        hts_tpool_delete_result(r, 0);
+        pthread_mutex_lock(&mt->job_pool_m);
+        if (!mt->errcode)
+            mt->errcode = j->errcode ? j->errcode : BGZF_ERR_IO;
+        pool_free(mt->job_pool, j);
+        mt->jobs_pending--;
+        pthread_mutex_unlock(&mt->job_pool_m);
+        goto err;
     }
 
     if (hflush(fp->fp) != 0)
@@ -1504,6 +1531,10 @@ static void *bgzf_mt_writer(void *vp) {
 
  err:
     hts_tpool_process_destroy(mt->out_queue);
+#ifdef BGZF_TEST_COMPRESS
+    extern void bgzf_test_writer_shutdown(void);
+    bgzf_test_writer_shutdown();
+#endif
     return (void *)-1;
 }
 
@@ -1889,6 +1920,15 @@ static int mt_destroy(mtaux_t *mt)
     return ret;
 }
 
+static void mt_queue_copy_worker_error(BGZF *fp)
+{
+    mtaux_t *mt = fp->mt;
+    pthread_mutex_lock(&mt->job_pool_m);
+    int error = mt->errcode;
+    pthread_mutex_unlock(&mt->job_pool_m);
+    fp->errcode |= error;
+}
+
 static int mt_queue(BGZF *fp)
 {
     mtaux_t *mt = fp->mt;
@@ -1900,7 +1940,10 @@ static int mt_queue(BGZF *fp)
     bgzf_job *j = pool_alloc(mt->job_pool);
     if (j) mt->jobs_pending++;
     pthread_mutex_unlock(&mt->job_pool_m);
-    if (!j) return -1;
+    if (!j) {
+        mt_queue_copy_worker_error(fp);
+        return -1;
+    }
 
     j->fp = fp;
     j->errcode = 0;
@@ -1939,6 +1982,7 @@ static int mt_queue(BGZF *fp)
     pthread_mutex_lock(&mt->job_pool_m);
     mt->jobs_pending--;
     pthread_mutex_unlock(&mt->job_pool_m);
+    mt_queue_copy_worker_error(fp);
     return -1;
 }
 
@@ -1953,17 +1997,20 @@ static int mt_flush_queue(BGZF *fp)
     //hts_tpool_flush(mt->pool);
     pthread_mutex_lock(&mt->job_pool_m);
     int shutdown = 0;
-    while (mt->jobs_pending != 0) {
+    while (mt->jobs_pending != 0 && !mt->errcode) {
         if ((shutdown = hts_tpool_process_is_shutdown(mt->out_queue)))
             break;
         pthread_mutex_unlock(&mt->job_pool_m);
         hts_usleep(10000); // FIXME: replace by condition variable
         pthread_mutex_lock(&mt->job_pool_m);
     }
+    int error = mt->errcode;
     pthread_mutex_unlock(&mt->job_pool_m);
 
-    if (shutdown)
+    if (shutdown || error) {
+        fp->errcode |= error ? error : BGZF_ERR_IO;
         return -1;
+    }
 
     // Wait on bgzf_mt_writer to drain the queue
     if (hts_tpool_process_flush(mt->out_queue) != 0)
@@ -2144,7 +2191,7 @@ static void bgzf_close_mt(BGZF *fp) {
     if (fp->mt) {
         if (!fp->mt->free_block)
             fp->uncompressed_block = NULL;
-        if (mt_destroy(fp->mt) < 0)
+        if (mt_destroy(fp->mt) < 0 && !fp->errcode)
             fp->errcode = BGZF_ERR_IO;
     }
 }
