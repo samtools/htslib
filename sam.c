@@ -3152,8 +3152,12 @@ int sam_state_destroy(htsFile *fp) {
             if (fp->is_write) {
                 // Dispatch the last partial block.
                 sp_bams *gb = fd->curr_bam;
-                if (!ret && gb && gb->nbams > 0 && fd->q)
+                if (!ret && gb && gb->nbams > 0 && fd->q) {
+                    errno = 0;
                     ret = hts_tpool_dispatch(fd->p, fd->q, sam_format_worker, gb);
+                    if (ret < 0)
+                        ret = -(errno ? errno : EIO);
+                }
 
                 // Flush and drain output
                 if (fd->q)
@@ -3178,12 +3182,15 @@ int sam_state_destroy(htsFile *fp) {
             // Wait for it to acknowledge
             if (fd->dispatcher_set)
                 pthread_join(fd->dispatcher, NULL);
-            if (!ret) ret = -fd->errcode;
         }
 
         // Tidy up memory
         if (fd->q)
             hts_tpool_process_destroy(fd->q);
+
+        pthread_mutex_lock(&fd->command_m);
+        if (!ret) ret = -fd->errcode;
+        pthread_mutex_unlock(&fd->command_m);
 
         if (fd->own_pool && fp->format.compression == no_compression) {
             hts_tpool_destroy(fd->p);
@@ -3260,7 +3267,8 @@ static void *sam_parse_worker(void *arg) {
     if (gb == NULL) {
         gb = calloc(1, sizeof(*gb));
         if (!gb) {
-            return NULL;
+            sam_state_err(fd, ENOMEM);
+            goto err;
         }
         gb->abams = 100;
         gb->bams = b = calloc(gb->abams, sizeof(*b));
@@ -3319,7 +3327,6 @@ static void *sam_parse_worker(void *arg) {
         kstring_t ks = { line_end - cp, gl->alloc, cp };
         if (sam_parse1(&ks, fd->h, &b[i]) < 0) {
             sam_state_err(fd, errno ? errno : EIO);
-            cleanup_sp_lines(gl);
             goto err;
         }
 
@@ -3335,6 +3342,7 @@ static void *sam_parse_worker(void *arg) {
     return gb;
 
  err:
+    cleanup_sp_lines(gl);
     sam_free_sp_bams(gb);
     return NULL;
 }
@@ -4236,29 +4244,38 @@ static inline int sam_read1_sam(htsFile *fp, sam_hdr_t *h, bam1_t *b) {
 
         sp_bams *gb = fd->curr_bam;
         if (!gb) {
-            if (fd->errcode) {
+            pthread_mutex_lock(&fd->command_m);
+            int err = fd->errcode;
+            int cmd = fd->command;
+            pthread_mutex_unlock(&fd->command_m);
+            if (err) {
                 // In case reader failed
-                errno = fd->errcode;
+                errno = err;
                 return -2;
             }
 
-            pthread_mutex_lock(&fd->command_m);
-            int cmd = fd->command;
-            pthread_mutex_unlock(&fd->command_m);
             if (cmd == SAM_AT_EOF)
                 return -1;
 
             hts_tpool_result *r = hts_tpool_next_result_wait(fd->q);
-            if (!r)
+            if (!r) {
+                pthread_mutex_lock(&fd->command_m);
+                err = fd->errcode;
+                pthread_mutex_unlock(&fd->command_m);
+                if (err) errno = err;
                 return -2;
+            }
             fd->curr_bam = gb = (sp_bams *)hts_tpool_result_data(r);
             hts_tpool_delete_result(r, 0);
         }
         if (!gb) {
             pthread_mutex_lock(&fd->command_m);
-            fd->command = SAM_AT_EOF;
+            int err = fd->errcode;
+            if (!err && fd->command == SAM_NONE)
+                fd->command = SAM_AT_EOF;
             pthread_mutex_unlock(&fd->command_m);
-            return fd->errcode ? -2 : -1;
+            if (err) errno = err;
+            return err ? -2 : -1;
         }
         bam1_t *b_array = (bam1_t *)gb->bams;
         if (fd->curr_idx < gb->nbams)

@@ -75,6 +75,7 @@ shlib-exports-*.txt
 /test/test_ksort
 /test/test_kstring
 /test/test_mod
+/test/test_sam_parser_failure
 /test/test_hfile_libcurl
 /test/test_hfile_s3
 /test/test_nibbles

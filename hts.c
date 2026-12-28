@@ -1741,7 +1741,7 @@ static int hts_idx_close_otf_fp(hts_idx_t *idx);
 
 int hts_close(htsFile *fp)
 {
-    int ret = 0, save;
+    int ret = 0, save, first_error = 0;
     if (!fp) {
         errno = EINVAL;
         return -1;
@@ -1775,9 +1775,10 @@ int hts_close(htsFile *fp)
     case fastq_format:
     case sam:
     case vcf:
-        if (fp->format.format == sam)
+        if (fp->format.format == sam) {
             ret = sam_state_destroy(fp);
-        else if (fp->format.format == fastq_format ||
+            if (ret < 0) first_error = -ret;
+        } else if (fp->format.format == fastq_format ||
                  fp->format.format == fasta_format)
             fastq_state_destroy(fp);
 
@@ -1800,7 +1801,7 @@ int hts_close(htsFile *fp)
         ret |= hts_idx_close_otf_fp(fp->idx);
     }
 
-    save = errno;
+    save = first_error ? first_error : errno;
     sam_hdr_destroy(fp->bam_header);
     hts_idx_destroy(fp->idx);
     hts_filter_free(fp->filter);
