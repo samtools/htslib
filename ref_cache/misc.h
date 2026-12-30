@@ -78,7 +78,7 @@ ssize_t do_read_all(int fd, void *buf, size_t count) {
 
     while ((size_t) bytes < count) {
         do {
-            res = read(fd, ucbuf, count);
+            res = read(fd, ucbuf, count - (size_t) bytes);
         } while (res < 0
                  && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK));
         if (res <= 0) break;
