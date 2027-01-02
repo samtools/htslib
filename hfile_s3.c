@@ -23,6 +23,11 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.  */
 
 #define HTS_BUILDING_LIBRARY // Enables HTSLIB_EXPORT, see htslib/hts_defs.h
+// On Windows, <curl/curl.h> brings in <wincrypt.h>, whose macros (X509_NAME
+// and others) clash with BoringSSL's headers.
+#if defined(_WIN32) && !defined(NOCRYPT)
+#define NOCRYPT
+#endif
 #include <config.h>
 
 #include <stdarg.h>
